@@ -13,9 +13,7 @@ from hashlib import sha256
 import json
 import os
 import sys
-import tempfile
 import uuid
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -24,46 +22,10 @@ from .dialectic import (
     add_assessment, add_challenge, add_response, close_gate, new_gate,
     reveal_gate, sign_gate, submit_blind, verify_gate_signature,
 )
+from contextlib import contextmanager
+
+from .io_utils import atomic_write_json as _write_json_atomic
 from .signing import get_signer
-
-
-def _graph_hash(graph: dict[str, Any]) -> str:
-    encoded = json.dumps(graph, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
-    return sha256(encoded).hexdigest()
-
-
-def _load_graph(root: Path) -> tuple[Path, dict[str, Any]]:
-    graph_path = root / "journey" / "graph.json"
-    graph = json.loads(graph_path.read_text())
-    if not isinstance(graph, dict):
-        raise TransitionError("graph root must be a JSON object")
-    return graph_path, graph
-
-
-def _write_json_atomic(path: Path, value: dict[str, Any]) -> None:
-    path = path.resolve() if path.is_symlink() else path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    previous_mode = path.stat().st_mode & 0o777 if path.exists() else 0o644
-    fd, temp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent, text=True)
-    try:
-        os.fchmod(fd, previous_mode)
-        with os.fdopen(fd, "w") as handle:
-            json.dump(value, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_name, path)
-        directory_fd = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
-    except Exception:
-        try:
-            os.unlink(temp_name)
-        except FileNotFoundError:
-            pass
-        raise
 
 
 @contextmanager
@@ -80,8 +42,6 @@ def _journey_lock(root: Path):
             return
         if msvcrt is None:  # pragma: no cover - no locking backend available
             raise TransitionError("no file-locking backend available on this platform")
-        # Windows: lock a single byte for the lifetime of the context. Ensure the
-        # file is at least one byte so the region exists, then lock from offset 0.
         handle.seek(0, os.SEEK_END)
         if handle.tell() == 0:
             handle.write(b"\0")
@@ -93,6 +53,19 @@ def _journey_lock(root: Path):
         finally:
             handle.seek(0)
             msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def _graph_hash(graph: dict[str, Any]) -> str:
+    encoded = json.dumps(graph, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    return sha256(encoded).hexdigest()
+
+
+def _load_graph(root: Path) -> tuple[Path, dict[str, Any]]:
+    graph_path = root / "journey" / "graph.json"
+    graph = json.loads(graph_path.read_text())
+    if not isinstance(graph, dict):
+        raise TransitionError("graph root must be a JSON object")
+    return graph_path, graph
 
 
 def _event_ids(path: Path) -> set[str]:
@@ -211,6 +184,69 @@ def _print(value: dict[str, Any]) -> None:
     print(json.dumps(value, ensure_ascii=False, indent=2))
 
 
+def build_driver_registry():
+    """Return a DriverRegistry with the built-in holders registered.
+
+    Only the ``fake`` driver is registered here and it exists solely so tests
+    and dry-runs have a resolvable name.  Production platform drivers
+    (Hermes/Claude Code/Codex/DeepSeek) are expected to be registered by a
+    future CLI layer; an unknown name yields a structured error, never a
+    silent fallback.
+    """
+    from .drivers import DriverCapabilities, DriverError, DriverRegistry
+
+    class _FakeDriver:
+        """Inert placeholder driver; invoking it fails loudly outside dry-run."""
+
+        def probe(self) -> DriverCapabilities:
+            return DriverCapabilities(
+                driver_id="fake", driver_version="0.0", structured_output=False
+            )
+
+        def invoke(self, request):  # pragma: no cover - dry-run never invokes
+            raise DriverError(
+                "the built-in 'fake' driver cannot invoke agents; "
+                "register a real platform driver"
+            )
+
+    registry = DriverRegistry()
+    registry.register("fake", _FakeDriver)
+    return registry
+
+
+def _run_deliberate(root: Path, args: argparse.Namespace) -> int:
+    from .drivers import DriverError
+    from .orchestrator import DeliberationError, run_deliberation
+
+    registry = build_driver_registry()
+    try:
+        driver_a = registry.create(args.driver_a)
+        driver_b = registry.create(args.driver_b)
+    except DriverError as exc:
+        # Structured, fail-closed error for an unknown driver name.
+        _print({"ok": False, "error": f"unknown driver: {exc}"})
+        return 2
+    try:
+        result = run_deliberation(
+            root,
+            gate_id=args.gate_id,
+            gate_type=args.gate_type,
+            question=args.question or args.gate_id,
+            max_rounds=args.max_rounds,
+            drivers={"A": driver_a, "B": driver_b},
+            signer=get_signer(),
+            dry_run=args.dry_run,
+        )
+    except (DeliberationError, TransitionError, DriverError) as exc:
+        _print({"ok": False, "error": str(exc)})
+        return 2
+    out = dict(result)
+    out.pop("_state", None)
+    out["ok"] = True
+    _print(out)
+    return 0
+
+
 def _gate_path(root: Path, gate_id: str) -> Path:
     if not gate_id or any(part in {"", ".", ".."} for part in Path(gate_id).parts) or Path(gate_id).name != gate_id:
         raise TransitionError("gate_id must be a safe filename component")
@@ -298,6 +334,16 @@ def build_parser() -> argparse.ArgumentParser:
         debate.add_argument("gate_id")
         debate.add_argument("--input", type=Path, required=True)
         debate.add_argument("--root", type=Path, default=Path.cwd())
+
+    deliberate = subparsers.add_parser("deliberate")
+    deliberate.add_argument("--gate-id", required=True)
+    deliberate.add_argument("--gate-type", default="candidate_generation")
+    deliberate.add_argument("--question", default="")
+    deliberate.add_argument("--max-rounds", type=int, default=4)
+    deliberate.add_argument("--driver-a", required=True)
+    deliberate.add_argument("--driver-b", required=True)
+    deliberate.add_argument("--dry-run", action="store_true")
+    deliberate.add_argument("--root", type=Path, default=Path.cwd())
     return parser
 
 
@@ -307,6 +353,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "dialectic":
             return _run_dialectic(root, args)
+        if args.command == "deliberate":
+            return _run_deliberate(root, args)
         with _journey_lock(root):
             graph_path, graph = _load_graph(root)
             pending_path = root / "journey" / ".pending-transaction.json"
