@@ -125,7 +125,15 @@ def _candidate_generation_scripts(role: str, *, fail_phase: str | None = None):
         ],
         "progress": {"new_candidates": [], "new_evidence": ["cite-1"]},
     }
-    signoff = {"decision": "accept", "rationale": f"Role {role} agrees to close."}
+    _ALL_IDS = [f"a-{i}" for i in range(6)] + [f"b-{i}" for i in range(6)]
+    signoff = {
+        "decision": "accept",
+        "rationale": f"Role {role} agrees to close.",
+        "classifications": [
+            {"candidate": cid, "disposition": "consensus", "reason": "accepted"}
+            for cid in _ALL_IDS
+        ],
+    }
     scripts: dict[str, object] = {
         "proposal": proposal,
         "challenge": challenge,
@@ -672,10 +680,15 @@ class DisputeTests(unittest.TestCase):
             ],
             "progress": {"new_candidates": [], "new_evidence": []},
         }
+        _ALL_IDS = [f"a-{i}" for i in range(6)] + [f"b-{i}" for i in range(6)]
         # Signoff acknowledges disputes
         scripts["signoff"] = {
             "decision": "accept_with_disputes",
             "rationale": f"Role {role} accepts with open disputes.",
+            "classifications": [
+                {"candidate": cid, "disposition": "consensus", "reason": "accepted"}
+                for cid in _ALL_IDS
+            ],
         }
         return scripts
 

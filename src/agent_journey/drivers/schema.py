@@ -29,6 +29,23 @@ def validate_instance(instance: Any, schema: dict[str, Any], *, path: str = "$")
     if not isinstance(schema, dict):
         return
 
+    # --- anyOf ---
+    if "anyOf" in schema:
+        branches = schema["anyOf"]
+        for branch in branches:
+            try:
+                validate_instance(instance, branch, path=path)
+                break
+            except SchemaError:
+                continue
+        else:
+            raise SchemaError(
+                f"{path}: value does not match any branch of anyOf"
+            )
+        # Still validate remaining keywords at this level (type, required, etc.)
+        # but anyOf already validated structure — skip to avoid double-reporting
+        return
+
     # --- type ---
     if "type" in schema:
         expected = schema["type"]

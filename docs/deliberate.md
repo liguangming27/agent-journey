@@ -60,9 +60,9 @@ The orchestrator **never** imports a platform adapter. It accepts a mapping
    - **B assesses** every response.
    Rounds continue up to `--max-rounds`.
 4. **Early stop.** If two consecutive completed rounds report empty
-   `progress.new_candidates` **and** empty `progress.new_evidence` (the testable
-   "no new material, decision unchanged" rule), debating halts early and the
-   gate proceeds to sign-off.
+   `progress.new_candidates` **and** empty `progress.new_evidence`, debating
+   halts early because neither round added new material. This rule does not
+   claim that the agents' decisions are otherwise unchanged.
 5. **Sign-off & close.** A and B are each asked for an independent
    closure recommendation. The orchestrator **merges** them:
    - items both sides agree on → `consensus`;

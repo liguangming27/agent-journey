@@ -143,12 +143,54 @@ _SCHEMA_ASSESSMENT: dict[str, Any] = {
     "additionalProperties": True,
 }
 
+_CLASSIFICATION_ITEM_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "required": ["candidate", "disposition", "reason"],
+    "properties": {
+        "candidate": {"type": "string"},
+        "disposition": {
+            "type": "string",
+            "enum": ["consensus", "disputed", "rejected", "deferred"],
+        },
+        "reason": {"type": "string"},
+    },
+    "additionalProperties": True,
+}
+
+_CLASSIFICATION_OBJECT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": {
+        "type": "object",
+        "required": ["disposition", "reason"],
+        "properties": {
+            "disposition": {
+                "type": "string",
+                "enum": ["consensus", "disputed", "rejected", "deferred"],
+            },
+            "reason": {"type": "string"},
+        },
+        "additionalProperties": True,
+    },
+}
+
 _SCHEMA_SIGNOFF: dict[str, Any] = {
     "type": "object",
-    "required": ["decision", "rationale"],
+    "required": ["decision", "rationale", "classifications"],
     "properties": {
-        "decision": {"type": "string"},
+        "decision": {
+            "type": "string",
+            "enum": ["accept", "accept_with_disputes"],
+        },
         "rationale": {"type": "string"},
+        "classifications": {
+            "anyOf": [
+                {
+                    "type": "array",
+                    "items": _CLASSIFICATION_ITEM_SCHEMA,
+                },
+                _CLASSIFICATION_OBJECT_SCHEMA,
+            ]
+        },
     },
     "additionalProperties": True,
 }
@@ -415,22 +457,37 @@ def _build_conclusion(
     signoff_a: dict[str, Any],
     signoff_b: dict[str, Any],
 ) -> dict[str, Any]:
-    """Merge A and B signoff opinions into a conclusion for close_gate.
+    """Merge A and B per-candidate signoff classifications into a conclusion.
 
-    Consensus rule:
-    - ``consensus``: candidates both roles agree to accept (the full set of
-      known candidates if both signoffs are "accept" / "accept_with_disputes").
-    - ``disputed``: items from unresolved/partial objections (preserved from
-      assessment rounds) + any explicit disagreements.
-    - ``deferred``: empty list (no items explicitly deferred by this logic).
-    - ``rejected``: empty list.
+    Rules:
+    - ``consensus``: both sides classify the candidate as "consensus".
+    - ``rejected``: both sides classify as "rejected".
+    - ``deferred``: both sides classify as "deferred".
+    - ``disputed``: either side classifies as "disputed", OR the two sides
+      disagree, OR the candidate is the target of a partial/unresolved
+      objection in any round.
+    - Missing classification for any generated candidate → DeliberationError.
+    - Duplicate classification for a candidate → DeliberationError.
+    - Unknown candidate (not generated) → DeliberationError.
+    - Invalid disposition value → DeliberationError.
     """
-    # Gather all candidate ids generated during the gate
+    from .drivers.schema import SchemaError, validate_instance
+
+    # Validate signoff payloads against schema (catches bad decision enum, etc.)
+    for label, payload in (("A", signoff_a), ("B", signoff_b)):
+        try:
+            validate_instance(payload, _SCHEMA_SIGNOFF)
+        except SchemaError as exc:
+            raise DeliberationError(
+                f"signoff from {label} fails schema: {exc}"
+            ) from exc
+
+    # Gather all candidate ids generated during the gate (ordered)
     generated_ids: list[str] = []
     seen: set[str] = set()
 
     def _add(cid: str) -> None:
-        if isinstance(cid, str) and cid not in seen:
+        if isinstance(cid, str) and cid and cid not in seen:
             seen.add(cid)
             generated_ids.append(cid)
 
@@ -446,55 +503,144 @@ def _build_conclusion(
             elif isinstance(cand, dict):
                 _add(cand.get("id", ""))
 
-    # Collect unresolved objection targets → disputed
-    disputed_ids: set[str] = set()
-    disputed_entries: list[dict[str, Any]] = []
+    generated_set = set(generated_ids)
+    _VALID_DISPOSITIONS = {"consensus", "disputed", "rejected", "deferred"}
+
+    def _parse_classifications(payload: dict[str, Any], label: str) -> dict[str, dict[str, Any]]:
+        """Return {candidate_id: {disposition, reason}} from list or object form."""
+        raw = payload.get("classifications")
+        result: dict[str, dict[str, Any]] = {}
+        if isinstance(raw, list):
+            for item in raw:
+                if not isinstance(item, dict):
+                    raise DeliberationError(
+                        f"signoff {label}: classification item must be an object"
+                    )
+                cid = item.get("candidate")
+                disp = item.get("disposition")
+                reason = item.get("reason", "")
+                if not isinstance(cid, str) or not cid:
+                    raise DeliberationError(
+                        f"signoff {label}: classification item missing 'candidate'"
+                    )
+                if disp not in _VALID_DISPOSITIONS:
+                    raise DeliberationError(
+                        f"signoff {label}: unknown disposition {disp!r} for {cid}"
+                    )
+                if cid in result:
+                    raise DeliberationError(
+                        f"signoff {label}: duplicate classification for {cid}"
+                    )
+                if cid not in generated_set:
+                    raise DeliberationError(
+                        f"signoff {label}: unknown candidate {cid!r}"
+                    )
+                result[cid] = {"disposition": disp, "reason": reason}
+        elif isinstance(raw, dict):
+            for cid, val in raw.items():
+                if not isinstance(val, dict):
+                    raise DeliberationError(
+                        f"signoff {label}: classification entry for {cid} must be an object"
+                    )
+                disp = val.get("disposition")
+                reason = val.get("reason", "")
+                if disp not in _VALID_DISPOSITIONS:
+                    raise DeliberationError(
+                        f"signoff {label}: unknown disposition {disp!r} for {cid}"
+                    )
+                if cid not in generated_set:
+                    raise DeliberationError(
+                        f"signoff {label}: unknown candidate {cid!r}"
+                    )
+                result[cid] = {"disposition": disp, "reason": reason}
+        else:
+            raise DeliberationError(
+                f"signoff {label}: 'classifications' must be a list or object"
+            )
+        return result
+
+    cls_a = _parse_classifications(signoff_a, "A")
+    cls_b = _parse_classifications(signoff_b, "B")
+
+    # Every generated candidate must be classified by both sides
+    missing_a = generated_set - cls_a.keys()
+    if missing_a:
+        raise DeliberationError(
+            f"signoff A missing classifications for: {', '.join(sorted(missing_a))}"
+        )
+    missing_b = generated_set - cls_b.keys()
+    if missing_b:
+        raise DeliberationError(
+            f"signoff B missing classifications for: {', '.join(sorted(missing_b))}"
+        )
+
+    # Collect unresolved objection targets → forced disputed regardless of signoff
+    forced_disputed: dict[str, dict[str, Any]] = {}  # candidate_id -> disputed entry
     for round_record in gate.get("rounds", []):
         challenge = round_record.get("challenge", {})
         assessment = round_record.get("assessment", {})
-        objections = challenge.get("objections", [])
         assessments_map = {
             a["objection_id"]: a
             for a in assessment.get("assessments", [])
             if isinstance(a, dict) and "objection_id" in a
         }
-        for obj in objections:
+        for obj in challenge.get("objections", []):
             obj_id = obj.get("id", "")
             target = obj.get("target", "")
             assessed = assessments_map.get(obj_id, {})
             if assessed.get("status") in {"partial", "unresolved"}:
-                if target not in disputed_ids:
-                    disputed_ids.add(target)
-                    disputed_entries.append({
+                if target not in forced_disputed:
+                    forced_disputed[target] = {
                         "id": obj_id,
                         "candidate": target,
                         "reason": assessed.get("reason", "unresolved objection"),
-                    })
+                        "signoffs": {
+                            "A": cls_a.get(target, {"disposition": "unknown", "reason": ""}),
+                            "B": cls_b.get(target, {"disposition": "unknown", "reason": ""}),
+                        },
+                    }
 
-    # Determine signoffs
-    decision_a = signoff_a.get("decision", "accept")
-    decision_b = signoff_b.get("decision", "accept")
-    allowed = {"accept", "accept_with_disputes"}
-    if decision_a not in allowed:
-        decision_a = "accept_with_disputes"
-    if decision_b not in allowed:
-        decision_b = "accept_with_disputes"
+    # Per-candidate merge
+    consensus: list[str] = []
+    rejected: list[str] = []
+    deferred: list[str] = []
+    disputed_entries: list[dict[str, Any]] = []
+    disputed_set: set[str] = set()
 
-    # Consensus: all non-disputed candidates
-    consensus = [cid for cid in generated_ids if cid not in disputed_ids]
-    # Everything else is disputed or deferred
-    disputed = [cid for cid in generated_ids if cid in disputed_ids]
-    # disputed_entries carry structured reasoning; disputed list = plain ids
-    # close_gate checks disputed entries have {id, candidate, reason}
-    # We use disputed_entries for the conclusion field.
+    for cid in generated_ids:
+        if cid in forced_disputed:
+            disputed_set.add(cid)
+            disputed_entries.append(forced_disputed[cid])
+            continue
 
-    # Build signoffs per dialectic protocol
-    final_signoff_a = decision_a
-    final_signoff_b = decision_b
-    if disputed_entries:
-        # If there are disputes, both must be at minimum accept_with_disputes
-        final_signoff_a = "accept_with_disputes"
-        final_signoff_b = "accept_with_disputes"
+        da = cls_a[cid]["disposition"]
+        db = cls_b[cid]["disposition"]
+        ra = cls_a[cid]["reason"]
+        rb = cls_b[cid]["reason"]
+
+        if da == "consensus" and db == "consensus":
+            consensus.append(cid)
+        elif da == "rejected" and db == "rejected":
+            rejected.append(cid)
+        elif da == "deferred" and db == "deferred":
+            deferred.append(cid)
+        else:
+            # Any mismatch, or either side says disputed → disputed
+            disputed_set.add(cid)
+            disputed_entries.append({
+                "id": f"disp-{cid}",
+                "candidate": cid,
+                "reason": f"A: {ra} | B: {rb}",
+                "signoffs": {
+                    "A": cls_a[cid],
+                    "B": cls_b[cid],
+                },
+            })
+
+    # Determine final signoff values
+    has_disputes = bool(disputed_entries)
+    final_signoff_a = "accept_with_disputes" if has_disputes else "accept"
+    final_signoff_b = "accept_with_disputes" if has_disputes else "accept"
 
     rationale_parts = [
         signoff_a.get("rationale", "Role A signed off."),
@@ -506,20 +652,63 @@ def _build_conclusion(
     return {
         "consensus": consensus,
         "disputed": disputed_entries,
-        "rejected": [],
-        "deferred": [],
+        "rejected": rejected,
+        "deferred": deferred,
         "rationale": " | ".join(rationale_parts),
         "signoffs": {"A": final_signoff_a, "B": final_signoff_b},
     }
+
 
 
 # ---------------------------------------------------------------------------
 # Artifact lookup (resume support)
 # ---------------------------------------------------------------------------
 
-def _artifact_already_recorded(root: Path, gate_id: str, request_id: str) -> bool:
+def _artifact_already_recorded(
+    root: Path, gate_id: str, request_id: str, *,
+    expected_role: str | None = None,
+    expected_phase: str | None = None,
+) -> bool:
+    """Return True only if the manifest entry exists, is structurally valid,
+    the artifact file is present, and the on-disk sha256 matches the manifest.
+
+    Any inconsistency raises ``DeliberationError`` rather than returning False,
+    so callers cannot silently re-invoke over a tampered artifact.
+    """
     manifest = _load_manifest(root, gate_id)
-    return request_id in manifest
+    if request_id not in manifest:
+        return False
+    # Structurally validate the manifest entry
+    entry = manifest[request_id]
+    for required_key in ("sha256", "phase", "role"):
+        if required_key not in entry:
+            raise DeliberationError(
+                f"artifact manifest entry for {request_id} is missing key {required_key!r}"
+            )
+    # Check the artifact file is actually on disk
+    path = _artifact_path(root, gate_id, request_id)
+    if not path.exists():
+        raise DeliberationError(
+            f"manifest records {request_id} but artifact file is missing"
+        )
+    # Verify sha256 matches
+    raw = path.read_bytes()
+    actual_sha = hashlib.sha256(raw).hexdigest()
+    if actual_sha != entry["sha256"]:
+        raise DeliberationError(
+            f"artifact {request_id} sha256 mismatch: manifest={entry['sha256']}, "
+            f"on-disk={actual_sha}"
+        )
+    # Optionally verify identity against manifest meta
+    if expected_role is not None and entry.get("role") != expected_role:
+        raise DeliberationError(
+            f"artifact {request_id} manifest role {entry.get('role')!r} != expected {expected_role!r}"
+        )
+    if expected_phase is not None and entry.get("phase") != expected_phase:
+        raise DeliberationError(
+            f"artifact {request_id} manifest phase {entry.get('phase')!r} != expected {expected_phase!r}"
+        )
+    return True
 
 
 def _request_id_for(gate_id: str, role: str, phase: str, round_num: int = 0) -> str:
@@ -713,7 +902,7 @@ def _run_proposals(
             if artifact is None:
                 continue
             _persist_artifact(root, gate_id, artifact)
-            actor_id = drivers[role].probe().driver_id
+            actor_id = _role_actor_id(drivers[role], role)
             try:
                 gate = submit_blind(gate, role, actor_id, artifact.payload)
             except TransitionError as exc:
@@ -775,7 +964,7 @@ def _run_debate(
             # Start a new round: B challenges
             round_num = current_round_num + 1
             req_id = _request_id_for(gate_id, "B", PHASE_CHALLENGE, round_num)
-            if not _artifact_already_recorded(root, gate_id, req_id):
+            if not _artifact_already_recorded(root, gate_id, req_id, expected_role="B", expected_phase=PHASE_CHALLENGE):
                 req = AgentRequest(
                     request_id=req_id,
                     role="B",
@@ -790,7 +979,7 @@ def _run_debate(
                 artifact = _invoke_single(drivers["B"], req)
                 _persist_artifact(root, gate_id, artifact)
             else:
-                artifact = _load_artifact_from_disk(root, gate_id, req_id)
+                artifact = _load_artifact_from_disk(root, gate_id, req_id, expected_role="B", expected_phase=PHASE_CHALLENGE)
 
             try:
                 gate = add_challenge(gate, artifact.payload)
@@ -804,7 +993,7 @@ def _run_debate(
             # A responds
             round_num = round_record.get("number", current_round_num + 1)
             req_id = _request_id_for(gate_id, "A", PHASE_RESPONSE, round_num)
-            if not _artifact_already_recorded(root, gate_id, req_id):
+            if not _artifact_already_recorded(root, gate_id, req_id, expected_role="A", expected_phase=PHASE_RESPONSE):
                 req = AgentRequest(
                     request_id=req_id,
                     role="A",
@@ -818,7 +1007,7 @@ def _run_debate(
                 artifact = _invoke_single(drivers["A"], req)
                 _persist_artifact(root, gate_id, artifact)
             else:
-                artifact = _load_artifact_from_disk(root, gate_id, req_id)
+                artifact = _load_artifact_from_disk(root, gate_id, req_id, expected_role="A", expected_phase=PHASE_RESPONSE)
 
             try:
                 gate = add_response(gate, artifact.payload)
@@ -832,7 +1021,7 @@ def _run_debate(
             # B assesses
             round_num = round_record.get("number", current_round_num + 1)
             req_id = _request_id_for(gate_id, "B", PHASE_ASSESSMENT, round_num)
-            if not _artifact_already_recorded(root, gate_id, req_id):
+            if not _artifact_already_recorded(root, gate_id, req_id, expected_role="B", expected_phase=PHASE_ASSESSMENT):
                 req = AgentRequest(
                     request_id=req_id,
                     role="B",
@@ -849,7 +1038,7 @@ def _run_debate(
                 artifact = _invoke_single(drivers["B"], req)
                 _persist_artifact(root, gate_id, artifact)
             else:
-                artifact = _load_artifact_from_disk(root, gate_id, req_id)
+                artifact = _load_artifact_from_disk(root, gate_id, req_id, expected_role="B", expected_phase=PHASE_ASSESSMENT)
 
             try:
                 gate = add_assessment(gate, artifact.payload)
@@ -884,8 +1073,8 @@ def _run_close(
     signoffs: dict[str, dict[str, Any]] = {}
     for role in ("A", "B"):
         req_id = _request_id_for(gate_id, role, PHASE_SIGNOFF)
-        if _artifact_already_recorded(root, gate_id, req_id):
-            art = _load_artifact_from_disk(root, gate_id, req_id)
+        if _artifact_already_recorded(root, gate_id, req_id, expected_role=role, expected_phase=PHASE_SIGNOFF):
+            art = _load_artifact_from_disk(root, gate_id, req_id, expected_role=role, expected_phase=PHASE_SIGNOFF)
             signoffs[role] = art.payload
         else:
             gate_summary = {
@@ -917,26 +1106,107 @@ def _run_close(
 
 
 def _invoke_single(driver: Any, request: AgentRequest) -> AgentArtifact:
-    """Invoke a driver for a non-concurrent phase; wrap DriverError."""
+    """Invoke a driver for a non-concurrent phase; wrap failures."""
     try:
         return driver.invoke(request)
-    except (DriverError, Exception) as exc:
-        if isinstance(exc, DeliberationError):
-            raise
+    except DeliberationError:
+        raise
+    except Exception as exc:
         raise DeliberationError(f"driver invocation failed for phase {request.phase!r}: {exc}") from exc
 
 
-def _load_artifact_from_disk(root: Path, gate_id: str, request_id: str) -> AgentArtifact:
-    """Reconstruct an AgentArtifact from a persisted artifact JSON file."""
+def _role_actor_id(driver: Any, role: str) -> str:
+    """Build a stable, role-scoped actor identity from the driver's id.
+
+    Both sides may run on the same platform (same ``driver_id``); the role
+    suffix keeps the two actors independent and is deterministic so a
+    resumed run reconstructs identical identities.  The process PID is
+    deliberately not used.
+    """
+    try:
+        driver_id = driver.probe().driver_id
+    except Exception as exc:
+        raise DeliberationError(f"cannot probe driver for role {role}: {exc}") from exc
+    driver_id = str(driver_id).strip()
+    if not driver_id:
+        raise DeliberationError(f"driver for role {role} has an empty driver_id")
+    return f"{driver_id}:{role}"
+
+
+def _load_artifact_from_disk(
+    root: Path,
+    gate_id: str,
+    request_id: str,
+    *,
+    expected_role: str | None = None,
+    expected_phase: str | None = None,
+) -> AgentArtifact:
+    """Reconstruct an AgentArtifact from a persisted artifact JSON file.
+
+    Enforcement (fail-closed on any tamper):
+    - the artifact file must exist;
+    - the manifest entry must exist and carry sha256/phase/role;
+    - the on-disk bytes' sha256 must equal the manifest value;
+    - the artifact's own request_id/role/phase must match the manifest entry
+      and (when given) the expected role/phase.
+    A mismatch raises ``DeliberationError``; callers must never re-invoke a
+    driver to paper over the inconsistency.
+    """
+    manifest = _load_manifest(root, gate_id)
+    entry = manifest.get(request_id)
+    if not isinstance(entry, dict):
+        raise DeliberationError(
+            f"artifact {request_id} has no valid manifest entry; refusing to load"
+        )
+    for required_key in ("sha256", "phase", "role"):
+        if required_key not in entry:
+            raise DeliberationError(
+                f"artifact manifest entry for {request_id} is missing key {required_key!r}"
+            )
     path = _artifact_path(root, gate_id, request_id)
     if not path.exists():
         raise DeliberationError(f"expected artifact not on disk: {request_id}")
-    data = json.loads(path.read_bytes().decode("utf-8"))
-    return AgentArtifact(
-        request_id=data["request_id"],
-        role=data["role"],
-        phase=data["phase"],
-        payload=data["payload"],
-        driver=data["driver"],
-        raw_output=data.get("raw_output"),
-    )
+    raw = path.read_bytes()
+    actual_sha = hashlib.sha256(raw).hexdigest()
+    if actual_sha != entry["sha256"]:
+        raise DeliberationError(
+            f"artifact {request_id} sha256 mismatch: manifest={entry['sha256']}, "
+            f"on-disk={actual_sha}"
+        )
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise DeliberationError(f"artifact {request_id} is not valid JSON: {exc}") from exc
+    if data.get("request_id") != request_id:
+        raise DeliberationError(
+            f"artifact {request_id} body request_id {data.get('request_id')!r} != expected"
+        )
+    if data.get("role") != entry["role"]:
+        raise DeliberationError(
+            f"artifact {request_id} role mismatch: body={data.get('role')!r}, "
+            f"manifest={entry['role']!r}"
+        )
+    if data.get("phase") != entry["phase"]:
+        raise DeliberationError(
+            f"artifact {request_id} phase mismatch: body={data.get('phase')!r}, "
+            f"manifest={entry['phase']!r}"
+        )
+    if expected_role is not None and data.get("role") != expected_role:
+        raise DeliberationError(
+            f"artifact {request_id} role {data.get('role')!r} != expected {expected_role!r}"
+        )
+    if expected_phase is not None and data.get("phase") != expected_phase:
+        raise DeliberationError(
+            f"artifact {request_id} phase {data.get('phase')!r} != expected {expected_phase!r}"
+        )
+    try:
+        return AgentArtifact(
+            request_id=data["request_id"],
+            role=data["role"],
+            phase=data["phase"],
+            payload=data["payload"],
+            driver=data["driver"],
+            raw_output=data.get("raw_output"),
+        )
+    except (KeyError, ValueError, DriverError) as exc:
+        raise DeliberationError(f"artifact {request_id} failed reconstruction: {exc}") from exc
