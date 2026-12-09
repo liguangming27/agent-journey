@@ -10,8 +10,8 @@ from .types import DriverCapabilities, DriverError
 class DriverRegistry:
     """A simple factory registry mapping driver names to constructor callables.
 
-    Platform driver implementations (Hermes, Claude Code, Codex, DeepSeek)
-    are registered here but not implemented in Task 2.
+    The CLI's ``build_driver_registry`` registers the four platform drivers
+    (hermes, claude, codex, deepseek) plus the inert ``fake`` placeholder.
     """
 
     def __init__(self) -> None:

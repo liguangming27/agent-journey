@@ -185,15 +185,21 @@ def _print(value: dict[str, Any]) -> None:
 
 
 def build_driver_registry():
-    """Return a DriverRegistry with the built-in holders registered.
+    """Return a DriverRegistry with the built-in drivers registered.
 
-    Only the ``fake`` driver is registered here and it exists solely so tests
-    and dry-runs have a resolvable name.  Production platform drivers
-    (Hermes/Claude Code/Codex/DeepSeek) are expected to be registered by a
-    future CLI layer; an unknown name yields a structured error, never a
-    silent fallback.
+    Registers the four production platform drivers (hermes, claude, codex,
+    deepseek) plus the inert ``fake`` placeholder used by tests and dry-runs.
+    An unknown name yields a structured error, never a silent fallback.
     """
-    from .drivers import DriverCapabilities, DriverError, DriverRegistry
+    from .drivers import (
+        ClaudeDriver,
+        CodexDriver,
+        DeepSeekDriver,
+        DriverCapabilities,
+        DriverError,
+        DriverRegistry,
+        HermesDriver,
+    )
 
     class _FakeDriver:
         """Inert placeholder driver; invoking it fails loudly outside dry-run."""
@@ -211,6 +217,10 @@ def build_driver_registry():
 
     registry = DriverRegistry()
     registry.register("fake", _FakeDriver)
+    registry.register("hermes", HermesDriver)
+    registry.register("claude", ClaudeDriver)
+    registry.register("codex", CodexDriver)
+    registry.register("deepseek", DeepSeekDriver)
     return registry
 
 
