@@ -130,6 +130,18 @@ class ArtifactInvariantTests(unittest.TestCase):
             with self.assertRaisesRegex(DriverError, "credential"):
                 self.make(raw_output=f"debug token={canary}")
 
+    def test_boolean_sensitive_env_value_is_not_treated_as_credential(self):
+        with unittest.mock.patch.dict(
+            _os.environ, {"HERMES_REDACT_SECRETS": "true"}
+        ):
+            artifact = self.make(raw_output='{"enabled": true}')
+        self.assertEqual('{"enabled": true}', artifact.raw_output)
+
+    def test_short_sensitive_env_value_is_not_treated_as_credential(self):
+        with unittest.mock.patch.dict(_os.environ, {"FEATURE_TOKEN": "abc"}):
+            artifact = self.make(raw_output='{"answer": "abc"}')
+        self.assertEqual('{"answer": "abc"}', artifact.raw_output)
+
     def test_raw_output_without_credential_is_kept(self):
         artifact = self.make(raw_output='{"payload": {"answer": "yes"}}')
         self.assertEqual('{"payload": {"answer": "yes"}}', artifact.as_dict()["raw_output"])

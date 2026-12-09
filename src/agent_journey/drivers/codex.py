@@ -20,7 +20,12 @@ probe() is side-effect-free: uses shutil.which + package version only.
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
+import sys
+import tomllib
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +46,71 @@ from ._helpers import (
 )
 
 _DEFAULT_EXECUTABLE = "codex"
+_ENV_KEY_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _resolve_codex_auth_env() -> dict[str, str]:
+    """Resolve only the active Codex provider's declared auth variable.
+
+    Codex keeps provider endpoints in its own config. The journey driver reads
+    only the provider's ``env_key`` name, then obtains that one value from the
+    current process or, on macOS, the user's launchd environment. Values never
+    enter argv, logs, or journey state.
+    """
+    config_path = Path.home() / ".codex" / "config.toml"
+    try:
+        config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return {}
+
+    provider = config.get("model_provider")
+    providers = config.get("model_providers")
+    if not isinstance(provider, str) or not isinstance(providers, dict):
+        return {}
+    provider_config = providers.get(provider)
+    if not isinstance(provider_config, dict):
+        return {}
+    env_key = provider_config.get("env_key")
+    if not isinstance(env_key, str) or not _ENV_KEY_PATTERN.fullmatch(env_key):
+        return {}
+
+    value = os.environ.get(env_key, "")
+    if not value and sys.platform == "darwin":
+        try:
+            result = subprocess.run(
+                ["launchctl", "getenv", env_key],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return {}
+        if result.returncode == 0:
+            value = result.stdout.strip()
+    return {env_key: value} if value else {}
+
+
+@contextmanager
+def _credential_scan_scope(auth_env: dict[str, str]):
+    """Expose auth values only to the artifact credential scanner."""
+    previous = {key: os.environ.get(key) for key in auth_env}
+    os.environ.update(auth_env)
+    try:
+        yield
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def _redact_auth_values(text: str, auth_env: dict[str, str]) -> str:
+    for value in auth_env.values():
+        if value:
+            text = text.replace(value, "[REDACTED]")
+    return text
 
 
 class CodexDriver:
@@ -105,7 +175,8 @@ class CodexDriver:
             else self._default_timeout
         )
 
-        env = build_child_env(extra=self._env_extra)
+        auth_env = _resolve_codex_auth_env()
+        env = build_child_env(extra={**auth_env, **self._env_extra})
 
         if self._extra_argv:
             # Test mode: executable is python, extra_argv is the fake script.
@@ -141,7 +212,10 @@ class CodexDriver:
             raise TransitionError(f"codex driver timed out after {timeout}s")
 
         if proc.returncode != 0:
-            stderr_text = stderr_bytes.decode("utf-8", errors="replace")[:500]
+            stderr_text = _redact_auth_values(
+                stderr_bytes.decode("utf-8", errors="replace")[:500],
+                auth_env,
+            )
             raise DriverError(
                 f"codex exited with code {proc.returncode}; stderr: {stderr_text}"
             )
@@ -160,14 +234,15 @@ class CodexDriver:
             "protocol_version": PROTOCOL_VERSION,
         }
 
-        return AgentArtifact(
-            request_id=request.request_id,
-            role=request.role,
-            phase=request.phase,
-            payload=payload,
-            driver=driver_meta,
-            raw_output=stdout_text,
-        )
+        with _credential_scan_scope(auth_env):
+            return AgentArtifact(
+                request_id=request.request_id,
+                role=request.role,
+                phase=request.phase,
+                payload=payload,
+                driver=driver_meta,
+                raw_output=stdout_text,
+            )
 
     # ------------------------------------------------------------------
     # Internal helpers

@@ -183,5 +183,122 @@ class CodexDriverInvokeTests(unittest.TestCase):
         self.assertIn("driver_version", artifact.driver)
 
 
+class CodexAuthenticationEnvironmentTests(unittest.TestCase):
+    def test_reads_only_configured_provider_env_key_from_current_environment(self):
+        from agent_journey.drivers.codex import _resolve_codex_auth_env
+
+        config = (
+            'model_provider = "custom"\n'
+            '[model_providers.custom]\n'
+            'env_key = "CUSTOM_PROVIDER_API_KEY"\n'
+        )
+        with mock.patch("pathlib.Path.read_text", return_value=config):
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "CUSTOM_PROVIDER_API_KEY": "configured-provider-secret",
+                    "UNRELATED_API_KEY": "must-not-forward",
+                },
+                clear=False,
+            ):
+                self.assertEqual(
+                    {"CUSTOM_PROVIDER_API_KEY": "configured-provider-secret"},
+                    _resolve_codex_auth_env(),
+                )
+
+    def test_falls_back_to_launchctl_on_macos(self):
+        from agent_journey.drivers.codex import _resolve_codex_auth_env
+
+        config = (
+            'model_provider = "custom"\n'
+            '[model_providers.custom]\n'
+            'env_key = "CUSTOM_PROVIDER_API_KEY"\n'
+        )
+        completed = mock.Mock(returncode=0, stdout="launchd-secret\n")
+        with mock.patch("pathlib.Path.read_text", return_value=config):
+            with mock.patch.dict(os.environ, {}, clear=True):
+                with mock.patch("sys.platform", "darwin"):
+                    with mock.patch("subprocess.run", return_value=completed) as run:
+                        self.assertEqual(
+                            {"CUSTOM_PROVIDER_API_KEY": "launchd-secret"},
+                            _resolve_codex_auth_env(),
+                        )
+        run.assert_called_once_with(
+            ["launchctl", "getenv", "CUSTOM_PROVIDER_API_KEY"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+
+    def test_ignores_invalid_env_key_name(self):
+        from agent_journey.drivers.codex import _resolve_codex_auth_env
+
+        config = (
+            'model_provider = "bad"\n'
+            '[model_providers.bad]\n'
+            'env_key = "BAD-NAME"\n'
+        )
+        with mock.patch("pathlib.Path.read_text", return_value=config):
+            self.assertEqual({}, _resolve_codex_auth_env())
+
+    def test_invoke_forwards_only_resolved_codex_auth(self):
+        secret = "provider-secret-for-child"
+        schema = {"type": "object", "additionalProperties": True}
+        driver = _make_driver(schema=schema)
+        import subprocess
+        original_popen = subprocess.Popen
+        recorded_env = {}
+
+        def spy_popen(argv, **kw):
+            recorded_env.update(kw["env"])
+            return original_popen(argv, **kw)
+
+        with mock.patch(
+            "agent_journey.drivers.codex._resolve_codex_auth_env",
+            return_value={"CUSTOM_PROVIDER_API_KEY": secret},
+        ):
+            with mock.patch("subprocess.Popen", side_effect=spy_popen):
+                driver.invoke(_make_request(schema=schema))
+
+        self.assertEqual(secret, recorded_env["CUSTOM_PROVIDER_API_KEY"])
+        self.assertNotIn("UNRELATED_API_KEY", recorded_env)
+
+    def test_invoke_rejects_auth_value_echo_without_leaking_value(self):
+        secret = "provider-secret-must-not-leak"
+        payload = json.dumps({"answer": secret})
+        driver = _make_driver(
+            payload_override=payload,
+            schema={"type": "object", "additionalProperties": True},
+        )
+        with mock.patch(
+            "agent_journey.drivers.codex._resolve_codex_auth_env",
+            return_value={"CUSTOM_PROVIDER_API_KEY": secret},
+        ):
+            with self.assertRaises(DriverError) as raised:
+                driver.invoke(
+                    _make_request(
+                        schema={"type": "object", "additionalProperties": True}
+                    )
+                )
+        self.assertNotIn(secret, str(raised.exception))
+        self.assertIn("credential", str(raised.exception))
+
+    def test_nonzero_exit_redacts_auth_value_from_stderr(self):
+        secret = "provider-secret-in-stderr"
+        driver = _make_driver()
+        proc = mock.Mock(returncode=1)
+        proc.communicate.return_value = (b"", f"failed with {secret}".encode())
+        with mock.patch(
+            "agent_journey.drivers.codex._resolve_codex_auth_env",
+            return_value={"CUSTOM_PROVIDER_API_KEY": secret},
+        ):
+            with mock.patch("subprocess.Popen", return_value=proc):
+                with self.assertRaises(DriverError) as raised:
+                    driver.invoke(_make_request())
+        self.assertNotIn(secret, str(raised.exception))
+        self.assertIn("[REDACTED]", str(raised.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

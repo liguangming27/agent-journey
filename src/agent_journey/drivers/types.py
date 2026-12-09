@@ -36,11 +36,19 @@ def _is_sensitive_name(name: str) -> bool:
 
 
 def _collect_live_secrets() -> list[str]:
-    """Return non-empty values of sensitive environment variables."""
+    """Return plausible credential values from sensitive environment names.
+
+    Boolean flags and very short placeholders are too common in model output to
+    scan verbatim (for example ``true`` in JSON) and cause false positives.
+    Credential-like values remain fail-closed.
+    """
+    non_secrets = {"true", "false", "yes", "no", "on", "off", "none", "null"}
     return [
-        v
-        for k, v in os.environ.items()
-        if _is_sensitive_name(k) and v
+        value
+        for key, value in os.environ.items()
+        if _is_sensitive_name(key)
+        and len(value) >= 8
+        and value.strip().lower() not in non_secrets
     ]
 
 
