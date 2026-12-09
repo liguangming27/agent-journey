@@ -4,6 +4,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "src"))
 
@@ -195,6 +196,81 @@ class RequestIdRoleTamperTests(unittest.TestCase):
         self.assertEqual("req-safe", artifact.request_id)
         self.assertEqual("proposer", artifact.role)
         self.assertEqual("proposal", artifact.phase)
+
+    def test_identity_fields_inside_payload_are_rejected_fail_closed(self):
+        """A payload that smuggles request_id/role/phase must be refused.
+
+        The artifact top level is the only authoritative identity source; a
+        payload carrying those reserved keys could mislead a downstream
+        consumer that reads them, so the driver fails closed rather than
+        silently stripping (which could hide a buggy or hostile adapter).
+        """
+        driver = _make_driver(
+            "forge_payload",
+            schema={"type": "object", "additionalProperties": True, "properties": {
+                "prompt": {"type": "string"}
+            }},
+        )
+        req = _make_request("forge_payload", request_id="req-safe",
+                            role="proposer", phase="proposal")
+        with self.assertRaises(DriverError) as ctx:
+            driver.invoke(req)
+        msg = str(ctx.exception).lower()
+        self.assertTrue(
+            any(field in msg for field in ("request_id", "role", "phase", "reserved")),
+            msg,
+        )
+
+
+class ProbePurityTests(unittest.TestCase):
+    """probe() must be side-effect-free: no subprocess spawned."""
+
+    def test_probe_does_not_spawn_subprocess(self):
+        driver = _make_driver("echo")
+        with mock.patch("subprocess.Popen") as popen:
+            caps = driver.probe()
+        popen.assert_not_called()
+        self.assertEqual("fake", caps.driver_id)
+
+
+class PromptTransportHygieneTests(unittest.TestCase):
+    """The prompt travels over stdin only; no scratch prompt file is created."""
+
+    def test_invoke_creates_no_temp_prompt_directory(self):
+        driver = _make_driver(
+            "echo",
+            schema={"type": "object", "additionalProperties": True,
+                    "properties": {"prompt": {"type": "string"}, "pid": {"type": "integer"}}},
+        )
+        req = _make_request("echo", prompt="stdin-only-canary")
+        # The child process is still real; only mkdtemp is observed.
+        with mock.patch("tempfile.mkdtemp") as mkdtemp:
+            artifact = driver.invoke(req)
+        mkdtemp.assert_not_called()
+        self.assertEqual("stdin-only-canary", artifact.payload["prompt"])
+
+
+class SingleWriterBoundaryTests(unittest.TestCase):
+    """The Driver API offers no channel to write journey/root state.
+
+    Single-writer is a protocol-boundary guarantee: because AgentRequest
+    exposes no root/state-write location, a driver literally has nowhere to
+    receive one. This is an architectural responsibility, enforced by the
+    request's field surface, not by runtime import interception.
+    """
+
+    def test_agent_request_exposes_no_state_write_fields(self):
+        import dataclasses
+        field_names = {f.name for f in dataclasses.fields(AgentRequest)}
+        self.assertEqual(
+            {"request_id", "role", "phase", "prompt", "json_schema",
+             "cwd", "timeout_seconds"},
+            field_names,
+        )
+        forbidden = {"root", "journey_root", "state", "state_path",
+                     "graph", "graph_path", "event_log", "db", "db_path",
+                     "store", "write_path", "output_path"}
+        self.assertEqual(set(), field_names & forbidden)
 
 
 class FreshProcessTests(unittest.TestCase):

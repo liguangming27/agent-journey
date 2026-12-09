@@ -4,15 +4,16 @@ Design constraints (v1)
 -----------------------
 * ``argv`` must be a non-empty list; shell=False always.
 * Every ``invoke`` call spawns a fresh subprocess (guaranteed fresh context).
-* The prompt is delivered via stdin (default) or a secure query file; it is
-  never shell-interpolated.
+* The prompt is delivered via stdin; it is never written to a scratch file
+  and never shell-interpolated.
 * Timeout converts to ``TransitionError`` and the child is killed.
 * Non-zero exit converts to ``DriverError`` with the stderr excerpt.
 * Only the first line of stdout that is valid JSON is accepted; preceding
   non-JSON lines (e.g. banner output) cause ``DriverError``.
 * The ``request_id``, ``role`` and ``phase`` from the originating request are
-  always stamped onto the returned ``AgentArtifact``; model output cannot
-  override them.
+  the sole authoritative identity, stamped onto the returned ``AgentArtifact``.
+  A payload that smuggles any of these reserved keys is rejected fail-closed
+  so forged identity cannot mislead a downstream consumer.
 * The child environment is constructed from an explicit allowlist plus a
   minimal set of POSIX runtime variables (PATH, HOME, TMPDIR).  Sensitive
   variables (matching credential name patterns) are never forwarded even if
@@ -24,12 +25,11 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Any
 
 from ..core import TransitionError
-from .schema import SchemaError, validate_instance
+from .schema import validate_instance
 from .types import (
     PROTOCOL_VERSION,
     AgentArtifact,
@@ -41,6 +41,27 @@ from .types import (
 
 # Minimal environment keys always forwarded so the subprocess can run.
 _RUNTIME_ENV_KEYS = ("PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL")
+
+# Identity keys owned exclusively by the orchestrator.  A driver payload must
+# never carry them — see ``_reject_reserved_identity``.
+_RESERVED_IDENTITY_KEYS = ("request_id", "role", "phase")
+
+
+def _reject_reserved_identity(payload: dict[str, Any]) -> None:
+    """Fail closed when a payload smuggles orchestrator-owned identity keys.
+
+    The artifact top level is the single authoritative source of
+    ``request_id``/``role``/``phase``.  If a driver's payload also carries one
+    of these keys it could mislead a downstream consumer that trusts the
+    payload, so we refuse the artifact rather than silently dropping the key.
+    """
+    present = [k for k in _RESERVED_IDENTITY_KEYS if k in payload]
+    if present:
+        raise DriverError(
+            "driver payload contains reserved identity field(s) "
+            f"{present}; identity is authoritative only at the artifact top "
+            "level (refusing fail-closed)"
+        )
 
 
 def _build_child_env(allowlist: list[str]) -> dict[str, str]:
@@ -155,72 +176,69 @@ class SubprocessDriver:
         env = _build_child_env(self._env_allowlist)
         prompt = request.prompt
 
-        # Deliver prompt via a temporary file (avoids any shell quoting issues).
-        tmp_dir = tempfile.mkdtemp(prefix="aj_driver_")
+        # Build argv; subclasses may override extract_result to handle
+        # platform-specific output conventions.  The prompt is delivered over
+        # stdin only — never written to a scratch file and never interpolated
+        # into the command line.
+        argv = list(self._argv)
+
+        proc = subprocess.Popen(
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            cwd=cwd,
+            env=env,
+            shell=False,
+        )
         try:
-            prompt_path = Path(tmp_dir) / "prompt.txt"
-            prompt_path.write_text(prompt, encoding="utf-8")
-
-            # Build argv; subclasses may override extract_result to handle
-            # platform-specific output conventions.
-            argv = list(self._argv)
-
-            proc = subprocess.Popen(
-                argv,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=cwd,
-                env=env,
-                shell=False,
+            stdout_bytes, stderr_bytes = proc.communicate(
+                input=prompt.encode("utf-8"),
+                timeout=timeout,
             )
-            try:
-                stdout_bytes, stderr_bytes = proc.communicate(
-                    input=prompt.encode("utf-8"),
-                    timeout=timeout,
-                )
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.communicate()
-                raise TransitionError(
-                    f"driver timed out after {timeout}s"
-                )
-
-            if proc.returncode != 0:
-                stderr_text = stderr_bytes.decode("utf-8", errors="replace")[:500]
-                raise DriverError(
-                    f"driver exited with code {proc.returncode}; stderr: {stderr_text}"
-                )
-
-            stdout_text = stdout_bytes.decode("utf-8", errors="replace")
-            raw = stdout_text
-
-            obj = _first_json_line(stdout_text)
-            payload = self.extract_result(obj)
-
-            if schema is not None:
-                try:
-                    validate_instance(payload, schema)
-                except SchemaError:
-                    raise
-
-            driver_meta = {
-                "driver_id": self._driver_id,
-                "driver_version": self._driver_version,
-                "protocol_version": PROTOCOL_VERSION,
-            }
-
-            return AgentArtifact(
-                request_id=request.request_id,
-                role=request.role,
-                phase=request.phase,
-                payload=payload,
-                driver=driver_meta,
-                raw_output=raw,
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise TransitionError(
+                f"driver timed out after {timeout}s"
             )
-        finally:
-            import shutil
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        if proc.returncode != 0:
+            stderr_text = stderr_bytes.decode("utf-8", errors="replace")[:500]
+            raise DriverError(
+                f"driver exited with code {proc.returncode}; stderr: {stderr_text}"
+            )
+
+        stdout_text = stdout_bytes.decode("utf-8", errors="replace")
+        raw = stdout_text
+
+        obj = _first_json_line(stdout_text)
+        payload = self.extract_result(obj)
+
+        # Identity is authoritative only at the artifact top level.  A payload
+        # that smuggles reserved identity keys (request_id/role/phase) could
+        # mislead a downstream consumer that reads them, so fail closed rather
+        # than silently stripping — silent stripping would hide a buggy or
+        # hostile adapter.
+        _reject_reserved_identity(payload)
+
+        if schema is not None:
+            validate_instance(payload, schema)
+
+        driver_meta = {
+            "driver_id": self._driver_id,
+            "driver_version": self._driver_version,
+            "protocol_version": PROTOCOL_VERSION,
+        }
+
+        return AgentArtifact(
+            request_id=request.request_id,
+            role=request.role,
+            phase=request.phase,
+            payload=payload,
+            driver=driver_meta,
+            raw_output=raw,
+        )
 
     # ------------------------------------------------------------------
     # Extension point

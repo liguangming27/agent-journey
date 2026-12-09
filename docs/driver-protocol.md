@@ -47,8 +47,8 @@ Immutable advertisement returned by `probe()`:
 Immutable request built by the orchestrator:
 
 - `request_id`, `role`, `phase` — orchestrator identity, never model-controlled
-- `prompt` — prompt text (delivered via stdin or query file, never a shell
-  argument)
+- `prompt` — prompt text (delivered via stdin, never a scratch file, never a
+  shell argument)
 - `json_schema` — optional stdlib-validated schema for the payload
 - `cwd` — optional working directory; must exist or the driver refuses to spawn
 - `timeout_seconds` — optional positive timeout
@@ -58,12 +58,19 @@ Immutable request built by the orchestrator:
 Immutable result:
 
 - `request_id` / `role` / `phase` always copied from the originating
-  `AgentRequest`.  A model that emits its own `request_id`, `role` or `phase`
-  in the payload **cannot** overwrite them; the values are simply dropped.
-- `payload` — dict validated against the request schema (when present)
+  `AgentRequest` and are the **sole** authoritative identity.  A payload that
+  smuggles any of these reserved keys is **rejected fail-closed** (`DriverError`)
+  rather than silently stripped — silent stripping would hide a buggy or
+  hostile adapter, and a surviving payload copy could mislead a downstream
+  consumer that trusts the payload.
+- `payload` — dict validated against the request schema (when present); it must
+  not contain the reserved identity keys above.
 - `driver` — driver identity metadata (`driver_id`, `driver_version`,
   `protocol_version`)
-- `raw_output` — optional.  Must not contain credentials (see boundary below).
+- `raw_output` — optional, **untrusted** audit text.  It preserves the child's
+  original stdout verbatim for auditing and is never a source of authoritative
+  identity or payload values; downstream consumers must treat it as opaque.
+  It must not contain credentials (see boundary below).
 
 ### `AgentDriver` (Protocol, runtime_checkable)
 
@@ -84,9 +91,10 @@ Invariants, each covered by the conformance suite:
    at construction.  `shell=False` always.
 2. **Fresh process per invoke.**  No process reuse, no daemon.  The conformance
    suite proves this by observing different child PIDs across two invocations.
-3. **Prompt transport is safe.**  The prompt is written to a private temporary
-   query file and piped via stdin; it is never interpolated into a command
-   line.
+3. **Prompt transport is safe.**  The prompt is piped to the child via stdin
+   only; it is never written to a scratch query file and never interpolated
+   into a command line.  The conformance suite patches `tempfile.mkdtemp` and
+   asserts no scratch directory is created on the invoke path.
 4. **Timeout → `TransitionError`.**  On expiry the child is killed and waited
    on; the error is a `TransitionError` so the core treats it as a transition
    failure, not a crash.
@@ -132,8 +140,9 @@ A dialectical gate is blind when the following all hold:
    (see credential boundary) — no shared session, cache, or conversation
    context can leak between submissions.
 3. `request_id`, `role` and `phase` are orchestrator-owned.  A model cannot
-   re-label its output as another role or phase, because the artifact fields
-   are copied from the request, not parsed from the payload.
+   re-label its output as another role or phase: the artifact fields are copied
+   from the request, and a payload that smuggles those reserved keys is
+   rejected fail-closed rather than being parsed as identity.
 4. Side-channel leakage via prompts is prevented by the orchestrator, which
    constructs prompts; the driver guarantees the channel is clean, not the
    content.
@@ -142,8 +151,18 @@ A dialectical gate is blind when the following all hold:
 
 The journey graph, event log and dialectic records are mutated only by the
 Journey core under its exclusive lock.  Drivers — and therefore adapters —
-return artifacts only.  Any adapter that writes journey state directly is a
-protocol violation.
+return artifacts only.
+
+This is enforced at the **protocol boundary**, as an architectural
+responsibility rather than a sandbox-strength guarantee: `AgentRequest`
+exposes no `root`, state path, graph, or any other state-write location, so a
+driver has literally no channel through which to receive one and write journey
+state.  The conformance suite pins the `AgentRequest` field surface and asserts
+none of those forbidden write-location fields exist.  The protocol
+deliberately does **not** attempt unreliable runtime import interception to
+police what driver code does in-process; any adapter that reaches around the
+API to write journey state directly is a protocol violation, caught by review
+and the boundary, not by a sandbox.
 
 ## Driver registry
 
@@ -167,13 +186,18 @@ Any driver implementation must pass
 `tests/fixtures/fake_driver.py` (a real child process, not a mock):
 
 - capability probe
+- probe is side-effect-free (no subprocess spawned; `subprocess.Popen` patched
+  and asserted un-called)
 - valid artifact round-trip
 - stdout pollution rejection
 - timeout → `TransitionError`, child killed
 - non-zero exit → `DriverError`
 - schema-invalid payload rejection
-- request_id/role/phase non-tamperable
+- request_id/role/phase non-tamperable (top-level), and payload-level identity
+  keys rejected fail-closed
+- prompt transport over stdin only (no scratch directory created)
 - fresh process per invocation (distinct PIDs)
 - environment isolation (canary invisible; allowlist works; PATH available)
 - cwd validation
 - argv shape validation
+- single-writer boundary (`AgentRequest` exposes no state-write field)
