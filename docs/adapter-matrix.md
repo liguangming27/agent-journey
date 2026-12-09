@@ -64,10 +64,14 @@ rejects error events, ambiguity, and partial streams. Structured-output flags ar
 **not fabricated** — the prompt requests JSON and the driver validates locally.
 
 ### DeepSeek
-`dsh --profile headless` is the verified invocation shape. The exact
-prompt/output flags are **not confirmed**; the driver is configurable via
+Official documentation identifies `dsh --profile headless` as the headless
+profile selection shape, but this repository has not run it against an installed
+`dsh` CLI. The exact prompt/output contract is therefore **not confirmed**;
+the driver is configurable via
 `profile` / `extra_flags` and is marked experimental. No TypeScript plugin is
-faked; the bundle only declares a skill and a command.
+claimed. The files under `integrations/deepseek/` are an experimental integration
+template and must be validated against the target Harness version before
+publication or installation.
 
 ## Integration assets
 

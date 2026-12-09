@@ -37,12 +37,12 @@ The orchestrator **never** imports a platform adapter. It accepts a mapping
 - **Library use:** construct any drivers you like and pass them directly to
   `run_deliberation(...)`. This is what the test suite does with a real
   subprocess-backed fake driver.
-- **CLI use:** names are resolved through a `DriverRegistry`. Only the built-in
-  `fake` driver is registered today (it exists so tests and `--dry-run` have a
-  resolvable name; it refuses to actually invoke). Production platform drivers
-  will be registered by a later layer. An **unknown** `--driver-a/‑b` name
-  produces a structured `{"ok": false, "error": "unknown driver: …"}` and exit
-  code 2 — never a silent fallback.
+- **CLI use:** names are resolved through a `DriverRegistry`. The CLI registers
+  `hermes`, `claude`, `codex`, and `deepseek`; `fake` is retained only for tests
+  and dry-run checks. Missing platform executables fail with a structured error,
+  and an **unknown** `--driver-a/‑b` name produces
+  `{"ok": false, "error": "unknown driver: …"}` with exit code 2 — never a
+  silent fallback.
 
 ## What a run does
 

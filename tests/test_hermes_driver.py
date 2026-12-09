@@ -54,6 +54,11 @@ def _make_driver(mode="ok", schema=None, timeout=5.0, payload_override=""):
 
 
 class HermesDriverProbeTests(unittest.TestCase):
+    def test_default_executable_is_resolved_from_path(self):
+        from agent_journey.drivers.hermes import HermesDriver
+
+        self.assertEqual("hermes", HermesDriver()._executable)
+
     def test_probe_no_subprocess(self):
         """probe() must not spawn any subprocess (side-effect-free)."""
         from agent_journey.drivers.hermes import HermesDriver

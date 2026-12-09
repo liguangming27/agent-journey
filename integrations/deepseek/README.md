@@ -1,8 +1,10 @@
 # Agent Journey — DeepSeek (dsh) Integration
 
-> **Status: EXPERIMENTAL.** The `dsh --profile headless` output contract has not
-> been confirmed against official documentation. The driver and this bundle are
-> designed to be configurable so the exact flags can be pinned once verified.
+> **Status: EXPERIMENTAL TEMPLATE.** Official documentation identifies the
+> `headless` profile, but this repository has not run the integration against an
+> installed `dsh` CLI or validated this patch against a concrete Harness version.
+> Do not publish or install it as a verified Cordis bundle until that validation
+> is complete.
 
 ## What this is
 

@@ -38,7 +38,7 @@ from ._helpers import (
     reject_reserved_identity,
 )
 
-_DEFAULT_EXECUTABLE = "/usr/local/bin/hermes"
+_DEFAULT_EXECUTABLE = "hermes"
 _DEFAULT_MAX_TURNS = 3
 
 
@@ -48,7 +48,8 @@ class HermesDriver:
     Parameters
     ----------
     executable:
-        Path or name of the hermes binary (default: ``/usr/local/bin/hermes``).
+        Path or name of the hermes binary (default: ``hermes``, resolved from
+        ``PATH``).
     extra_argv:
         Additional argv inserted right after the executable for testing
         (e.g. a fake script path).

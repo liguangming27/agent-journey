@@ -1,9 +1,9 @@
 # Cordis bundle patch for Agent Journey (DeepSeek / dsh)
 #
-# EXPERIMENTAL: This bundle declares a Skill and a command binding for the
-# dsh headless profile. It does NOT ship a TypeScript plugin — it only declares
-# the skill and command surface. Verify the exact dsh.bundle.patch schema against
-# your installed dsh version before publishing.
+# EXPERIMENTAL TEMPLATE: this file has not been validated by an installed dsh
+# runtime. It documents the intended Skill and command binding only; do not
+# publish or install it as a verified Cordis bundle until its schema is checked
+# against the target DeepSeek Harness version.
 #
 # Apply with: dsh bundle apply ./integrations/deepseek
 

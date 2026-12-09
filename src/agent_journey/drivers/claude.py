@@ -42,7 +42,7 @@ from ._helpers import (
     reject_reserved_identity,
 )
 
-_DEFAULT_EXECUTABLE = "/opt/homebrew/bin/claude"
+_DEFAULT_EXECUTABLE = "claude"
 
 
 class ClaudeDriver:
@@ -51,7 +51,8 @@ class ClaudeDriver:
     Parameters
     ----------
     executable:
-        Path or name of the claude binary (default: ``/opt/homebrew/bin/claude``).
+        Path or name of the claude binary (default: ``claude``, resolved from
+        ``PATH``).
     extra_argv:
         Additional argv inserted right after the executable (for test injection).
     default_schema:

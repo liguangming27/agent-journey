@@ -54,6 +54,11 @@ def _make_driver(mode="ok", schema=None, timeout=5.0, payload_override=""):
 
 
 class ClaudeDriverProbeTests(unittest.TestCase):
+    def test_default_executable_is_resolved_from_path(self):
+        from agent_journey.drivers.claude import ClaudeDriver
+
+        self.assertEqual("claude", ClaudeDriver()._executable)
+
     def test_probe_no_subprocess(self):
         from agent_journey.drivers.claude import ClaudeDriver
 
