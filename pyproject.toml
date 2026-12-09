@@ -26,6 +26,11 @@ dependencies = []
 [project.scripts]
 agent-journey = "agent_journey.cli:main"
 
+[project.urls]
+Homepage = "https://github.com/liguangming27/agent-journey"
+Repository = "https://github.com/liguangming27/agent-journey"
+Issues = "https://github.com/liguangming27/agent-journey/issues"
+
 [tool.setuptools]
 package-dir = {"" = "src"}
 

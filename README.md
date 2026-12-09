@@ -52,5 +52,4 @@ Pre-release (0.1.0). The public API surface (`validate_graph`, `Issue`,
 
 ## License
 
-Apache-2.0. The `LICENSE` file in this repository is a **local candidate
-license**; confirm the final license choice before publishing a public release.
+Licensed under the Apache License, Version 2.0. See `LICENSE` and `COPYRIGHT`.
