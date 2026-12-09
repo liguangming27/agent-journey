@@ -1,6 +1,8 @@
 import json
-import subprocess
+import os as _os
 import sys
+sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "src"))
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -289,10 +291,18 @@ class CliTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def cli_env(self):
+        env = dict(_os.environ)
+        src = str(self.package_root / "src")
+        env["PYTHONPATH"] = _os.pathsep.join(
+            [src, str(self.package_root)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])
+        )
+        return env
+
     def run_cli(self, *args):
         return subprocess.run(
             [sys.executable, "-m", "agent_journey", *args, "--root", str(self.root)],
-            cwd=self.package_root, text=True, capture_output=True,
+            cwd=self.package_root, text=True, capture_output=True, env=self.cli_env(),
         )
 
     def make_pending(self, base, node_id, to_status, expected_status, transaction_id):
@@ -368,6 +378,7 @@ class CliTests(unittest.TestCase):
                  "--expected-status", "planned", "--reason", f"start {index}",
                  "--root", str(self.root)],
                 cwd=self.package_root, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=self.cli_env(),
             )
             for index in range(1, 8)
         ]

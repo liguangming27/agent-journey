@@ -1,6 +1,8 @@
 import json
-import subprocess
+import os as _os
 import sys
+sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "src"))
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -30,11 +32,17 @@ class DialecticCliTests(unittest.TestCase):
             "cli.get_signer = _TestSigner; "
             "raise SystemExit(cli.main(sys.argv[1:]))"
         )
+        env = dict(_os.environ)
+        src = str(self.package_root / "src")
+        env["PYTHONPATH"] = _os.pathsep.join(
+            [src, str(self.package_root)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])
+        )
         return subprocess.run(
             [sys.executable, "-c", script, "dialectic", *args, "--root", str(self.root)],
             cwd=self.package_root,
             text=True,
             capture_output=True,
+            env=env,
         )
 
     def write_submission(self, name, payload):

@@ -15,6 +15,16 @@ class Signer(Protocol):
     def verify(self, payload: bytes, signature: str) -> bool: ...
 
 
+def _enforce_posix_mode() -> bool:
+    """Whether the 0600 key-permission check is meaningful on this platform.
+
+    On Windows, POSIX mode bits are synthesized by the CRT and do not reflect
+    real access control, so enforcing 0600 would spuriously reject valid keys.
+    Return False there so only the key length is validated.
+    """
+    return os.name != "nt"
+
+
 def _default_key_dir() -> Path:
     """Return a cross-platform per-user data directory for agent-journey.
 
@@ -67,7 +77,7 @@ class LocalKeySigner:
                 os.fsync(handle.fileno())
         try:
             mode = self.key_path.stat().st_mode & 0o777
-            if mode & 0o077:
+            if _enforce_posix_mode() and mode & 0o077:
                 raise TransitionError("signer key permissions must be 0600 or stricter")
             key = self.key_path.read_bytes()
         except OSError as exc:

@@ -1,7 +1,14 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None
 from hashlib import sha256
 import json
 import os
@@ -63,12 +70,29 @@ def _write_json_atomic(path: Path, value: dict[str, Any]) -> None:
 def _journey_lock(root: Path):
     lock_path = root / "journey" / ".journey.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+    with lock_path.open("a+b") as handle:
+        if fcntl is not None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            return
+        if msvcrt is None:  # pragma: no cover - no locking backend available
+            raise TransitionError("no file-locking backend available on this platform")
+        # Windows: lock a single byte for the lifetime of the context. Ensure the
+        # file is at least one byte so the region exists, then lock from offset 0.
+        handle.seek(0, os.SEEK_END)
+        if handle.tell() == 0:
+            handle.write(b"\0")
+            handle.flush()
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
         try:
             yield
         finally:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def _event_ids(path: Path) -> set[str]:
