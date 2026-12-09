@@ -1,0 +1,10 @@
+{
+  "name": "agent-journey",
+  "version": "0.1.0",
+  "description": "Blind A/B dialectical decision gates with tamper-evident provenance, driven by Claude Code subagents.",
+  "author": {
+    "name": "agent-journey contributors"
+  },
+  "license": "Apache-2.0",
+  "keywords": ["dialectic", "decision", "agents", "provenance", "subagents"]
+}
