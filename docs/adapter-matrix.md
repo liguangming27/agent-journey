@@ -1,0 +1,79 @@
+# Adapter Capability Matrix
+
+Status of the four platform drivers in `src/agent_journey/drivers/`, as of the
+Tasks 4–7 implementation.
+
+## Status legend
+
+| Status | Meaning |
+|---|---|
+| **verified-live** | Real CLI present in the reference environment; a live smoke test passed against it. |
+| **fake-contract** | CLI absent; the adapter is exercised end-to-end against a deterministic fake executable that reproduces the documented output contract. |
+| **experimental** | Output contract not fully confirmed against official docs; command builder is configurable and a fake-executable test exists, but the live format may need tuning. |
+
+## Matrix
+
+| Driver | driver_id | CLI | Invocation | Structured output | Fresh ctx | Native subagents | Status |
+|---|---|---|---|---|---|---|---|
+| Hermes | `hermes` | `hermes` | `hermes chat --query-file - --oneshot -Q --format stream-json --source tool --max-turns N --ignore-rules` | stream-json → `result.text` JSON, local schema | yes | no | **verified-live** |
+| Claude Code | `claude` | `claude` | `claude -p --output-format json --json-schema <schema> --no-session-persistence --permission-mode dontAsk --tools ''` | envelope `structured_output`, native schema | yes | yes | **verified-live** |
+| Codex | `codex` | `codex` | `codex exec --ephemeral --json -C <cwd> -` | JSONL single `agent_message` JSON, local schema | yes | yes | **fake-contract** (CLI absent) |
+| DeepSeek | `deepseek` | `dsh` | `dsh --profile headless` | single JSON object, local schema | yes | no | **experimental** (CLI absent) |
+
+## Live smoke evidence
+
+Both live tests ran once against the real CLIs with a minimal schema
+(`{"answer": <string>}`) and passed:
+
+```
+test_live_claude_structured_output ... ok
+test_live_hermes_structured_output ... ok
+Ran 3 tests in 25.867s
+OK (skipped=1)
+```
+
+Reproduce with:
+
+```bash
+AGENT_JOURNEY_LIVE_HERMES=1 AGENT_JOURNEY_LIVE_CLAUDE=1 \
+  python -m unittest tests.test_live_smoke -v
+# or, human-readable:
+python scripts/live_smoke.py
+```
+
+## Contract notes
+
+### Hermes
+Hermes emits newline-delimited JSON events; only the final `result` event's
+`text` is authoritative. Hermes has **no native JSON-schema flag**, so the
+prompt must demand JSON-only output and the driver validates locally. Fresh/blind
+runs use `--ignore-rules` (skips AGENTS.md/SOUL.md/memory injection) but **not**
+`--ignore-user-config` (that would drop credentials). `HOME` is forwarded so the
+CLI finds its own config; the driver never touches credentials.
+
+### Claude Code
+`--json-schema` enforces the schema natively and the validated object lands in
+`structured_output`. `--tools ''` disables tools for a pure text proposal.
+`--permission-mode dontAsk` never prompts; `--no-session-persistence` guarantees
+a fresh process. `dangerously-skip-permissions` is **never** used.
+
+### Codex
+Uses the official `codex exec --ephemeral --json` JSONL contract. The driver
+accepts exactly one completed `agent_message`, requires `turn.completed`, and
+rejects error events, ambiguity, and partial streams. Structured-output flags are
+**not fabricated** — the prompt requests JSON and the driver validates locally.
+
+### DeepSeek
+`dsh --profile headless` is the verified invocation shape. The exact
+prompt/output flags are **not confirmed**; the driver is configurable via
+`profile` / `extra_flags` and is marked experimental. No TypeScript plugin is
+faked; the bundle only declares a skill and a command.
+
+## Integration assets
+
+| Platform | Path |
+|---|---|
+| Hermes | `integrations/hermes/SKILL.md` |
+| Claude Code | `integrations/claude/.claude-plugin/plugin.json`, `skills/agent-journey/SKILL.md`, `agents/journey-a.md`, `agents/journey-b.md` (validated: `claude plugin validate integrations/claude` → passed) |
+| Codex | `integrations/codex/AGENTS.snippet.md`, `integrations/codex/skills/agent-journey/SKILL.md` |
+| DeepSeek | `integrations/deepseek/package.json`, `cordis.patch.yml`, `README.md`, `skills/agent-journey/SKILL.md` |
