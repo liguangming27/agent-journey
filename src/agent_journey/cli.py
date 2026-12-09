@@ -12,6 +12,7 @@ except ImportError:  # pragma: no cover - POSIX
 from hashlib import sha256
 import json
 import os
+import shutil
 import sys
 import uuid
 from pathlib import Path
@@ -224,6 +225,64 @@ def build_driver_registry():
     return registry
 
 
+def _run_init(root: Path, args: argparse.Namespace) -> int:
+    journey_dir = root / "journey"
+    graph_path = journey_dir / "graph.json"
+    goal_path = journey_dir / "goal.md"
+    if graph_path.exists() or goal_path.exists():
+        raise TransitionError(
+            "journey workspace already exists; refusing to overwrite graph.json or goal.md"
+        )
+    journey_dir.mkdir(parents=True, exist_ok=True)
+    title = args.title.strip() or root.name or "Agent Journey"
+    graph = {
+        "journey_id": f"J-{uuid.uuid4().hex[:12]}",
+        "title": title,
+        "root": "M0",
+        "nodes": [{
+            "id": "M0",
+            "type": "milestone",
+            "title": "Goal and baseline",
+            "parents": [],
+            "status": "planned",
+            "docs": ["journey/goal.md"],
+        }],
+    }
+    goal_fd = os.open(goal_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    try:
+        with os.fdopen(goal_fd, "w") as handle:
+            handle.write(f"# {title}\n\nDescribe the goal, constraints, and success criteria here.\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        _write_json_atomic(graph_path, graph)
+    except Exception:
+        try:
+            goal_path.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+    _print({"ok": True, "root": str(root), "journey_id": graph["journey_id"]})
+    return 0
+
+
+def _run_drivers() -> int:
+    registry = build_driver_registry()
+    rows: list[dict[str, Any]] = []
+    for name in ("hermes", "claude", "codex", "deepseek"):
+        driver = registry.create(name)
+        capabilities = driver.probe()
+        executable = getattr(driver, "_executable", name)
+        rows.append({
+            "name": name,
+            "executable": executable,
+            "available": shutil.which(executable) is not None,
+            "experimental": name == "deepseek",
+            "capabilities": capabilities.as_dict(),
+        })
+    _print({"ok": True, "drivers": rows})
+    return 0
+
+
 def _run_deliberate(root: Path, args: argparse.Namespace) -> int:
     from .drivers import DriverError
     from .orchestrator import DeliberationError, run_deliberation
@@ -310,6 +369,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-journey")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    init = subparsers.add_parser("init")
+    init.add_argument("--root", type=Path, default=Path.cwd())
+    init.add_argument("--title", default="Agent Journey")
+
+    subparsers.add_parser("drivers")
+
     validate = subparsers.add_parser("validate")
     validate.add_argument("--root", type=Path, default=Path.cwd())
     validate.add_argument("--strict", action="store_true")
@@ -359,8 +424,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    root = args.root.resolve()
+    root = getattr(args, "root", Path.cwd()).resolve()
     try:
+        if args.command == "init":
+            with _journey_lock(root):
+                return _run_init(root, args)
+        if args.command == "drivers":
+            return _run_drivers()
         if args.command == "dialectic":
             return _run_dialectic(root, args)
         if args.command == "deliberate":

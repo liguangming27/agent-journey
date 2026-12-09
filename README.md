@@ -21,7 +21,9 @@ agent-journey --help
 
 ```bash
 python -m agent_journey --help          # module form is preserved
-agent-journey validate --root .          # validate journey/graph.json
+agent-journey init --root . --title "My Journey"
+agent-journey drivers                   # PATH availability; no model call
+agent-journey validate --root .         # validate journey/graph.json
 agent-journey transition M1 in_progress --expected-status planned --reason "begin"
 ```
 
