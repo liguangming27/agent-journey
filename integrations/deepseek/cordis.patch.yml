@@ -1,0 +1,36 @@
+# Cordis bundle patch for Agent Journey (DeepSeek / dsh)
+#
+# EXPERIMENTAL: This bundle declares a Skill and a command binding for the
+# dsh headless profile. It does NOT ship a TypeScript plugin — it only declares
+# the skill and command surface. Verify the exact dsh.bundle.patch schema against
+# your installed dsh version before publishing.
+#
+# Apply with: dsh bundle apply ./integrations/deepseek
+
+version: 1
+name: agent-journey
+description: >-
+  Blind A/B dialectical decision gates for the DeepSeek CLI. Registers the
+  agent-journey skill and a `journey` command that runs the orchestrator.
+
+skill:
+  path: skills/agent-journey/SKILL.md
+  name: agent-journey
+
+command:
+  name: journey
+  description: >-
+    Run a blind A/B dialectical decision gate via the agent-journey orchestrator.
+  handler: shell
+  shell: |
+    agent-journey deliberate --gate-id "$1" --question "$2" \
+      --driver-a deepseek --driver-b deepseek --root "${JOURNEY_ROOT:-.}"
+
+profile:
+  # The dsh headless profile is the supported execution mode.
+  headless:
+    structured_output: json
+    note: >-
+      The DeepSeek driver asks the model to emit a single JSON object on stdout.
+      Local schema validation is applied by agent-journey; dsh itself does not
+      enforce a JSON schema natively.
