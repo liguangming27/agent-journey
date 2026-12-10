@@ -17,12 +17,12 @@ Tasks 4–7 implementation.
 |---|---|---|---|---|---|---|---|
 | Hermes | `hermes` | `hermes` | `hermes chat --query-file - --oneshot -Q --format stream-json --source tool --max-turns N --ignore-rules` | stream-json → `result.text` JSON, local schema | yes | no | **verified-live** |
 | Claude Code | `claude` | `claude` | `claude -p --output-format json --json-schema <schema> --no-session-persistence --permission-mode dontAsk --tools ''` | envelope `structured_output`, native schema | yes | yes | **verified-live** |
-| Codex | `codex` | `codex` | `codex exec --ephemeral --json -C <cwd> -` | JSONL single `agent_message` JSON, local schema | yes | yes | **fake-contract** (CLI absent) |
+| Codex | `codex` | `codex` | `codex exec --ephemeral --json -C <cwd> -` | JSONL single `agent_message` JSON, local schema | yes | yes | **verified-live** |
 | DeepSeek | `deepseek` | `dsh` | `dsh --profile headless` | single JSON object, local schema | yes | no | **experimental** (CLI absent) |
 
 ## Live smoke evidence
 
-Both live tests ran once against the real CLIs with a minimal schema
+The Hermes and Claude live tests ran against the real CLIs with a minimal schema
 (`{"answer": <string>}`) and passed:
 
 ```
@@ -31,6 +31,14 @@ test_live_hermes_structured_output ... ok
 Ran 3 tests in 25.867s
 OK (skipped=1)
 ```
+
+Codex was subsequently validated through the real `CodexDriver` against Codex
+CLI 0.175.0. The driver returned a schema-valid artifact with
+`{"status": "ok", "skill": "agent-journey"}`. A second live invocation
+confirmed that Codex loaded the installed Journey skill and shared-memory rule.
+The driver resolves only the active Codex provider's declared authentication
+environment variable; provider names, endpoints, and credential values are not
+stored in the repository or Journey artifacts.
 
 Reproduce with:
 
