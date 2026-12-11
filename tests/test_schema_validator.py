@@ -78,5 +78,19 @@ class EnumRequiredNestedTests(unittest.TestCase):
             validate_instance({"items": [{"kind": "a"}]}, self.schema)
 
 
+class SizeConstraintTests(unittest.TestCase):
+    def test_min_length_rejects_empty_string(self):
+        with self.assertRaises(SchemaError):
+            validate_instance("", {"type": "string", "minLength": 1})
+
+    def test_min_items_rejects_short_array(self):
+        with self.assertRaises(SchemaError):
+            validate_instance([], {"type": "array", "minItems": 1})
+
+    def test_max_items_rejects_long_array(self):
+        with self.assertRaises(SchemaError):
+            validate_instance([1, 2], {"type": "array", "maxItems": 1})
+
+
 if __name__ == "__main__":
     unittest.main()

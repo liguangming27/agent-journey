@@ -288,6 +288,43 @@ class DialecticCliTests(unittest.TestCase):
         with self.assertRaisesRegex(TransitionError, "independent"):
             submit_blind(gate, "B", " agent ", {"candidates": [{"id": "b", "claim": "B"}]})
 
+    def test_duplicate_candidate_ids_are_rejected(self):
+        gate = new_gate("DG", "selection", "Choose", signer=self.signer)
+        with self.assertRaisesRegex(TransitionError, "candidate ids"):
+            submit_blind(gate, "A", "agent-a", {"candidates": [
+                {"id": "same", "claim": "first"},
+                {"id": "same", "claim": "second"},
+            ]})
+
+    def test_candidate_ids_must_be_unique_across_roles(self):
+        gate = new_gate("DG", "selection", "Choose", signer=self.signer)
+        gate = submit_blind(
+            gate, "A", "agent-a", {"candidates": [{"id": "same", "claim": "A"}]}
+        )
+        with self.assertRaisesRegex(TransitionError, "candidate ids"):
+            submit_blind(
+                gate, "B", "agent-b", {"candidates": [{"id": "same", "claim": "B"}]}
+            )
+
+
+    def test_challenge_accepts_evidence_list_and_multiple_targets(self):
+        gate = self._revealed_library_gate()
+        updated = add_challenge(gate, {"objections": [{
+            "id": "O1", "target": "a, b", "failure_condition": "fails",
+            "evidence_needed": ["E1", "E2"], "alternative": "b",
+        }]})
+        objection = updated["rounds"][-1]["challenge"]["objections"][0]
+        self.assertEqual("a, b", objection["target"])
+        self.assertEqual(["E1", "E2"], objection["evidence_needed"])
+
+    def test_challenge_rejects_unknown_target(self):
+        gate = self._revealed_library_gate()
+        with self.assertRaisesRegex(TransitionError, "unknown.*target"):
+            add_challenge(gate, {"objections": [{
+                "id": "O1", "target": "missing", "failure_condition": "fails",
+                "evidence_needed": "E1", "alternative": "b",
+            }]})
+
     def test_malformed_response_is_structured_error(self):
         gate = self._revealed_library_gate()
         gate = add_challenge(gate, {"objections": [{

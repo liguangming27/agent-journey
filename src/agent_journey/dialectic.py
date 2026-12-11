@@ -78,6 +78,15 @@ def submit_blind(gate: dict[str, Any], role: str, actor_id: str, submission: dic
     if any(not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"].strip()
            or not isinstance(item.get("claim"), str) or not item["claim"].strip() for item in candidates):
         raise TransitionError("every candidate requires non-empty id and claim")
+    candidate_ids = [item["id"].strip() for item in candidates]
+    if len(candidate_ids) != len(set(candidate_ids)):
+        raise TransitionError("candidate ids must be unique within a submission")
+    existing_candidate_ids = _candidate_ids(gate)
+    duplicates = existing_candidate_ids.intersection(candidate_ids)
+    if duplicates:
+        raise TransitionError(
+            f"candidate ids must be unique across roles: {', '.join(sorted(duplicates))}"
+        )
     if gate.get("gate_type") == "candidate_generation":
         if len(candidates) < 6:
             raise TransitionError("candidate generation requires at least 6 candidate families per actor")
@@ -107,6 +116,34 @@ def _require_non_empty(value: Any, message: str) -> None:
         raise TransitionError(message)
 
 
+def _candidate_ids(gate: dict[str, Any]) -> set[str]:
+    ids = {
+        item["id"].strip()
+        for submission in gate.get("submissions", {}).values()
+        for item in submission.get("candidates", [])
+        if isinstance(item, dict)
+        and isinstance(item.get("id"), str)
+        and item["id"].strip()
+    }
+    for round_record in gate.get("rounds", []):
+        progress = round_record.get("assessment", {}).get("progress", {})
+        for candidate in progress.get("new_candidates", []):
+            candidate_id = candidate if isinstance(candidate, str) else (
+                candidate.get("id") if isinstance(candidate, dict) else None
+            )
+            if isinstance(candidate_id, str) and candidate_id.strip():
+                ids.add(candidate_id.strip())
+    return ids
+
+
+def _target_ids(value: Any) -> list[str]:
+    _require_non_empty(value, "objection requires target")
+    result = list(dict.fromkeys(part.strip() for part in value.split(",") if part.strip()))
+    if not result:
+        raise TransitionError("objection requires target")
+    return result
+
+
 def add_challenge(gate: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
     if gate.get("status") != "debating":
         raise TransitionError("gate is not debating")
@@ -118,11 +155,27 @@ def add_challenge(gate: dict[str, Any], payload: dict[str, Any]) -> dict[str, An
     if not isinstance(objections, list) or not 1 <= len(objections) <= 3:
         raise TransitionError("challenge requires 1 to 3 objections")
     seen: set[str] = set()
+    known_candidates = _candidate_ids(gate)
     for objection in objections:
         if not isinstance(objection, dict):
             raise TransitionError("each objection must be an object")
-        for field in ("id", "target", "failure_condition", "evidence_needed", "alternative"):
+        for field in ("id", "failure_condition", "alternative"):
             _require_non_empty(objection.get(field), f"objection requires {field}")
+        targets = _target_ids(objection.get("target"))
+        unknown_targets = [target for target in targets if target not in known_candidates]
+        if unknown_targets:
+            raise TransitionError(
+                f"objection has unknown target(s): {', '.join(unknown_targets)}"
+            )
+        evidence_needed = objection.get("evidence_needed")
+        if isinstance(evidence_needed, str):
+            _require_non_empty(evidence_needed, "objection requires evidence_needed")
+        elif not (
+            isinstance(evidence_needed, list)
+            and evidence_needed
+            and all(isinstance(item, str) and item.strip() for item in evidence_needed)
+        ):
+            raise TransitionError("objection requires evidence_needed")
         if objection["id"] in seen:
             raise TransitionError("objection ids must be unique within a round")
         seen.add(objection["id"])

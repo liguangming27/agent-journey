@@ -120,6 +120,17 @@ class CodexDriverInvokeTests(unittest.TestCase):
         with self.assertRaises(DriverError):
             driver.invoke(_make_request())
 
+    def test_commentary_and_tool_items_before_final_are_ignored(self):
+        schema = {"type": "object", "additionalProperties": True}
+        artifact = _make_driver(
+            mode="commentary_then_final", schema=schema
+        ).invoke(_make_request(schema=schema))
+        self.assertEqual("final", artifact.payload["answer"])
+
+    def test_commentary_without_final_answer_is_rejected(self):
+        with self.assertRaisesRegex(DriverError, "final"):
+            _make_driver(mode="commentary_only").invoke(_make_request())
+
     def test_no_final_message_raises_driver_error(self):
         driver = _make_driver(mode="no_final")
         with self.assertRaises(DriverError):
@@ -165,6 +176,23 @@ class CodexDriverInvokeTests(unittest.TestCase):
 
         for arg in recorded_argv:
             self.assertNotIn(sentinel, str(arg))
+
+    def test_default_command_skips_git_repository_check(self):
+        from agent_journey.drivers.codex import CodexDriver
+
+        proc = mock.Mock(returncode=0)
+        proc.communicate.return_value = (
+            b'{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"{\\"answer\\":\\"ok\\"}"}}\n'
+            b'{"type":"turn.completed"}\n',
+            b"",
+        )
+        with mock.patch(
+            "agent_journey.drivers.codex._resolve_codex_auth_env",
+            return_value={},
+        ):
+            with mock.patch("subprocess.Popen", return_value=proc) as popen:
+                CodexDriver().invoke(_make_request())
+        self.assertIn("--skip-git-repo-check", popen.call_args.args[0])
 
     def test_reserved_identity_in_payload_rejected(self):
         payload_with_reserved = json.dumps({"phase": "forged", "answer": "x"})

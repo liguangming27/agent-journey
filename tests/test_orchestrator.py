@@ -29,12 +29,14 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
 from agent_journey.core import TransitionError
-from agent_journey.drivers.schema import validate_instance
 from agent_journey.drivers import DriverError
+from agent_journey.drivers.schema import SchemaError, validate_instance
 from agent_journey.orchestrator import (
     DeliberationError,
     OrchestrationState,
     _SCHEMA_ASSESSMENT,
+    _SCHEMA_CHALLENGE,
+    _SCHEMA_PROPOSAL,
     run_deliberation,
 )
 
@@ -193,6 +195,41 @@ def _build_drivers(
 
 def _signoff_payload(role: str, disposition: str = "accept") -> dict:
     return {"decision": disposition, "rationale": f"Role {role} signs off."}
+
+
+class PhaseSchemaContractTests(unittest.TestCase):
+    def test_proposal_requires_non_empty_candidate_id_and_claim(self):
+        for payload in (
+            {"candidates": [{"claim": "x"}]},
+            {"candidates": [{"id": "x"}]},
+            {"candidates": [{"id": "", "claim": "x"}]},
+            {"candidates": [{"id": "x", "claim": 3}]},
+        ):
+            with self.subTest(payload=payload), self.assertRaises(SchemaError):
+                validate_instance(payload, _SCHEMA_PROPOSAL)
+
+    def test_proposal_accepts_minimal_candidate_with_extensions(self):
+        validate_instance(
+            {"candidates": [{"id": "x", "claim": "y", "score": 1}]},
+            _SCHEMA_PROPOSAL,
+        )
+
+    def test_challenge_contract_matches_state_machine(self):
+        validate_instance({"objections": [{
+            "id": "o1", "target": "a-1", "failure_condition": "fails",
+            "evidence_needed": ["benchmark", "gold set"], "alternative": "b-1",
+        }]}, _SCHEMA_CHALLENGE)
+        with self.assertRaises(SchemaError):
+            validate_instance({"objections": [{
+                "id": "o1", "target": "a-1", "failure_condition": "fails",
+                "evidence_needed": 3, "alternative": "b-1",
+            }]}, _SCHEMA_CHALLENGE)
+
+    def test_assessment_progress_contract_is_satisfiable(self):
+        validate_instance({
+            "assessments": [],
+            "progress": {"new_candidates": [], "new_evidence": []},
+        }, _SCHEMA_ASSESSMENT)
 
 
 # ---------------------------------------------------------------------------
@@ -601,8 +638,25 @@ class DryRunTests(unittest.TestCase):
             self.assertEqual(
                 0,
                 len(driver.invocations),
-                f"Driver {role} was invoked during dry_run",
+                f"driver {role} must not be invoked in dry-run",
             )
+
+    def test_dry_run_rejects_invalid_static_parameters_without_invocation(self):
+        cases = [
+            {"gate_id": "bad/type", "gate_type": "decision", "question": "q", "max_rounds": 1},
+            {"gate_id": "gate", "gate_type": "dialectical", "question": "q", "max_rounds": 1},
+            {"gate_id": "gate", "gate_type": "decision", "question": "", "max_rounds": 1},
+            {"gate_id": "gate", "gate_type": "decision", "question": "q", "max_rounds": 0},
+        ]
+        for case in cases:
+            drivers = _build_drivers()
+            with self.subTest(case=case), self.assertRaises(DeliberationError):
+                run_deliberation(
+                    self.root, drivers=drivers, signer=self.signer,
+                    dry_run=True, **case,
+                )
+            self.assertEqual([], drivers["A"].invocations)
+            self.assertEqual([], drivers["B"].invocations)
 
 
 # ---------------------------------------------------------------------------

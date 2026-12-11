@@ -53,6 +53,7 @@ from typing import Any
 
 from .core import TransitionError
 from .dialectic import (
+    ALLOWED_GATE_TYPES,
     add_assessment,
     add_challenge,
     add_response,
@@ -112,7 +113,19 @@ _SCHEMA_PROPOSAL: dict[str, Any] = {
     "type": "object",
     "required": ["candidates"],
     "properties": {
-        "candidates": {"type": "array"},
+        "candidates": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "required": ["id", "claim"],
+                "properties": {
+                    "id": {"type": "string", "minLength": 1},
+                    "claim": {"type": "string", "minLength": 1},
+                },
+                "additionalProperties": True,
+            },
+        },
         "recommendation": {"type": "array"},
         "coverage": {"type": "array"},
     },
@@ -122,7 +135,37 @@ _SCHEMA_PROPOSAL: dict[str, Any] = {
 _SCHEMA_CHALLENGE: dict[str, Any] = {
     "type": "object",
     "required": ["objections"],
-    "properties": {"objections": {"type": "array"}},
+    "properties": {
+        "objections": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {
+                "type": "object",
+                "required": [
+                    "id", "target", "failure_condition",
+                    "evidence_needed", "alternative",
+                ],
+                "properties": {
+                    "id": {"type": "string", "minLength": 1},
+                    "target": {"type": "string", "minLength": 1},
+                    "failure_condition": {"type": "string", "minLength": 1},
+                    "evidence_needed": {
+                        "anyOf": [
+                            {"type": "string", "minLength": 1},
+                            {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": {"type": "string", "minLength": 1},
+                            },
+                        ]
+                    },
+                    "alternative": {"type": "string", "minLength": 1},
+                },
+                "additionalProperties": True,
+            },
+        }
+    },
     "additionalProperties": True,
 }
 
@@ -582,8 +625,10 @@ def _build_conclusion(
             f"signoff B missing classifications for: {', '.join(sorted(missing_b))}"
         )
 
-    # Collect unresolved objection targets → forced disputed regardless of signoff
-    forced_disputed: dict[str, list[dict[str, Any]]] = {}  # candidate_id -> disputed entries
+    # Collect unresolved objection targets -> forced disputed regardless of signoff.
+    # New gates store normalized ``targets``; raw historical gates are parsed
+    # from the comma-separated ``target`` field for backward compatibility.
+    forced_disputed: dict[str, list[dict[str, Any]]] = {}
     for round_record in gate.get("rounds", []):
         challenge = round_record.get("challenge", {})
         assessment = round_record.get("assessment", {})
@@ -594,28 +639,36 @@ def _build_conclusion(
         }
         for obj in challenge.get("objections", []):
             obj_id = obj.get("id", "")
-            target = obj.get("target", "")
             assessed = assessments_map.get(obj_id, {})
-            if assessed.get("status") in {"partial", "unresolved"}:
-                target_ids = [
-                    candidate_id.strip()
-                    for candidate_id in target.split(",")
-                    if candidate_id.strip() in generated_set
-                ]
-                if not target_ids:
-                    raise DeliberationError(
-                        f"unresolved objection {obj_id!r} targets no generated candidate"
-                    )
-                for target_id in target_ids:
-                    forced_disputed.setdefault(target_id, []).append({
-                        "id": obj_id,
-                        "candidate": target_id,
-                        "reason": assessed.get("reason", "unresolved objection"),
-                        "signoffs": {
-                            "A": cls_a[target_id],
-                            "B": cls_b[target_id],
-                        },
-                    })
+            if assessed.get("status") not in {"partial", "unresolved"}:
+                continue
+            raw_targets = obj.get("targets")
+            if isinstance(raw_targets, list):
+                target_ids = list(dict.fromkeys(
+                    target.strip() for target in raw_targets
+                    if isinstance(target, str) and target.strip()
+                ))
+            else:
+                target = obj.get("target", "")
+                target_ids = list(dict.fromkeys(
+                    part.strip() for part in target.split(",") if part.strip()
+                )) if isinstance(target, str) else []
+            unknown = [target for target in target_ids if target not in generated_set]
+            if not target_ids or unknown:
+                detail = ", ".join(unknown) if unknown else "<empty>"
+                raise DeliberationError(
+                    f"unresolved objection {obj_id!r} has unknown target(s): {detail}"
+                )
+            for target_id in target_ids:
+                forced_disputed.setdefault(target_id, []).append({
+                    "id": obj_id,
+                    "candidate": target_id,
+                    "reason": assessed.get("reason", "unresolved objection"),
+                    "signoffs": {
+                        "A": cls_a[target_id],
+                        "B": cls_b[target_id],
+                    },
+                })
 
     # Per-candidate merge
     consensus: list[str] = []
@@ -782,6 +835,19 @@ def run_deliberation(
     """
     if "A" not in drivers or "B" not in drivers:
         raise DeliberationError("drivers must contain both 'A' and 'B' keys")
+    try:
+        _gate_path(root, gate_id)
+    except DeliberationError:
+        raise
+    if gate_type not in ALLOWED_GATE_TYPES:
+        allowed = ", ".join(sorted(ALLOWED_GATE_TYPES))
+        raise DeliberationError(
+            f"unsupported dialectic gate type: {gate_type}; allowed: {allowed}"
+        )
+    if not isinstance(question, str) or not question.strip():
+        raise DeliberationError("dialectic question must be non-empty")
+    if type(max_rounds) is not int or not 1 <= max_rounds <= 10:
+        raise DeliberationError("max_rounds must be between 1 and 10")
 
     # --- Dry run: emit plan without touching disk or drivers ---
     if dry_run:

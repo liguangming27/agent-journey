@@ -187,6 +187,7 @@ class CodexDriver:
                 "exec",
                 "--ephemeral",
                 "--json",
+                "--skip-git-repo-check",
                 "-",
             ]
             if cwd:
@@ -261,6 +262,7 @@ class CodexDriver:
         - ``item.text`` is parsed as JSON for the payload.
         """
         final_messages: list[str] = []
+        legacy_messages: list[str] = []
         turn_completed = False
         error_event: dict[str, Any] | None = None
 
@@ -285,15 +287,21 @@ class CodexDriver:
                 item = event.get("item", {})
                 if isinstance(item, dict) and item.get("type") == "agent_message":
                     text = item.get("text", "")
-                    final_messages.append(text)
+                    phase = item.get("phase")
+                    if phase == "final_answer":
+                        final_messages.append(text)
+                    elif phase is None:
+                        legacy_messages.append(text)
 
         if error_event:
             raise DriverError(
                 f"codex emitted error event: {error_event.get('message', error_event)}"
             )
+        if not final_messages and len(legacy_messages) == 1:
+            final_messages = legacy_messages
         if len(final_messages) == 0:
             raise DriverError(
-                "codex produced no final agent_message; "
+                "codex produced no final_answer agent_message; "
                 "ensure the model outputs a completed agent message"
             )
         if len(final_messages) > 1:

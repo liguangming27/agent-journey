@@ -76,6 +76,13 @@ def validate_instance(instance: Any, schema: dict[str, Any], *, path: str = "$")
                 f"{path}: {instance!r} not in enum {schema['enum']!r}"
             )
 
+    # --- string size ---
+    if isinstance(instance, str) and "minLength" in schema:
+        if len(instance) < schema["minLength"]:
+            raise SchemaError(
+                f"{path}: string length {len(instance)} is below minLength {schema['minLength']}"
+            )
+
     # --- object ---
     if schema.get("type") == "object" or (
         "properties" in schema or "required" in schema
@@ -104,6 +111,14 @@ def validate_instance(instance: Any, schema: dict[str, Any], *, path: str = "$")
     # --- array ---
     if schema.get("type") == "array" or "items" in schema:
         if isinstance(instance, list):
+            if "minItems" in schema and len(instance) < schema["minItems"]:
+                raise SchemaError(
+                    f"{path}: array length {len(instance)} is below minItems {schema['minItems']}"
+                )
+            if "maxItems" in schema and len(instance) > schema["maxItems"]:
+                raise SchemaError(
+                    f"{path}: array length {len(instance)} exceeds maxItems {schema['maxItems']}"
+                )
             items_schema = schema.get("items")
             if items_schema is not None:
                 for idx, item in enumerate(instance):
