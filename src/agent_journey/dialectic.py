@@ -94,9 +94,12 @@ def submit_blind(gate: dict[str, Any], role: str, actor_id: str, submission: dic
         coverage = submission.get("coverage")
         if not isinstance(coverage, list) or not required.issubset(set(coverage)):
             raise TransitionError("candidate generation must cover all five orthogonal dimensions")
+    normalized_submission = deepcopy(submission)
+    for item in normalized_submission["candidates"]:
+        item["id"] = item["id"].strip()
     updated = deepcopy(gate)
     updated.setdefault("actors", {})[role] = actor_id
-    updated["submissions"][role] = deepcopy(submission)
+    updated["submissions"][role] = normalized_submission
     return updated
 
 
@@ -155,18 +158,12 @@ def add_challenge(gate: dict[str, Any], payload: dict[str, Any]) -> dict[str, An
     if not isinstance(objections, list) or not 1 <= len(objections) <= 3:
         raise TransitionError("challenge requires 1 to 3 objections")
     seen: set[str] = set()
-    known_candidates = _candidate_ids(gate)
     for objection in objections:
         if not isinstance(objection, dict):
             raise TransitionError("each objection must be an object")
         for field in ("id", "failure_condition", "alternative"):
             _require_non_empty(objection.get(field), f"objection requires {field}")
-        targets = _target_ids(objection.get("target"))
-        unknown_targets = [target for target in targets if target not in known_candidates]
-        if unknown_targets:
-            raise TransitionError(
-                f"objection has unknown target(s): {', '.join(unknown_targets)}"
-            )
+        _target_ids(objection.get("target"))
         evidence_needed = objection.get("evidence_needed")
         if isinstance(evidence_needed, str):
             _require_non_empty(evidence_needed, "objection requires evidence_needed")

@@ -626,8 +626,8 @@ def _build_conclusion(
         )
 
     # Collect unresolved objection targets -> forced disputed regardless of signoff.
-    # New gates store normalized ``targets``; raw historical gates are parsed
-    # from the comma-separated ``target`` field for backward compatibility.
+    # ``target`` is the sole protocol authority.  It is resolved at conclusion
+    # time so historical gates may target candidates introduced by progress.
     forced_disputed: dict[str, list[dict[str, Any]]] = {}
     for round_record in gate.get("rounds", []):
         challenge = round_record.get("challenge", {})
@@ -642,17 +642,10 @@ def _build_conclusion(
             assessed = assessments_map.get(obj_id, {})
             if assessed.get("status") not in {"partial", "unresolved"}:
                 continue
-            raw_targets = obj.get("targets")
-            if isinstance(raw_targets, list):
-                target_ids = list(dict.fromkeys(
-                    target.strip() for target in raw_targets
-                    if isinstance(target, str) and target.strip()
-                ))
-            else:
-                target = obj.get("target", "")
-                target_ids = list(dict.fromkeys(
-                    part.strip() for part in target.split(",") if part.strip()
-                )) if isinstance(target, str) else []
+            target = obj.get("target", "")
+            target_ids = list(dict.fromkeys(
+                part.strip() for part in target.split(",") if part.strip()
+            )) if isinstance(target, str) else []
             unknown = [target for target in target_ids if target not in generated_set]
             if not target_ids or unknown:
                 detail = ", ".join(unknown) if unknown else "<empty>"
@@ -835,6 +828,8 @@ def run_deliberation(
     """
     if "A" not in drivers or "B" not in drivers:
         raise DeliberationError("drivers must contain both 'A' and 'B' keys")
+    if not isinstance(gate_id, str):
+        raise DeliberationError("gate_id must be a string")
     try:
         _gate_path(root, gate_id)
     except DeliberationError:

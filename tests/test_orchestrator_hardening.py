@@ -436,6 +436,23 @@ def _uniform(disposition_by_candidate: dict[str, str]) -> list[dict]:
 
 
 class ConclusionMergeTests(unittest.TestCase):
+    def test_raw_target_is_authoritative_when_untrusted_targets_field_exists(self):
+        gate = _gate_with_candidates()
+        gate["rounds"] = [{
+            "challenge": {"objections": [{
+                "id": "obj", "target": "a-1", "targets": ["b-2"],
+            }]},
+            "assessment": {"assessments": [{
+                "objection_id": "obj", "status": "unresolved", "reason": "open",
+            }], "progress": {"new_candidates": [], "new_evidence": []}},
+        }]
+        ids = [f"a-{i}" for i in range(3)] + [f"b-{i}" for i in range(3)]
+        con = _build_conclusion(
+            gate,
+            _signoff("A", _uniform({i: "consensus" for i in ids})),
+            _signoff("B", _uniform({i: "consensus" for i in ids})),
+        )
+        self.assertEqual(["a-1"], [item["candidate"] for item in con["disputed"]])
     def _merge(self, a, b, gate=None):
         gate = gate or _gate_with_candidates()
         return _build_conclusion(gate, _signoff("A", a), _signoff("B", b))

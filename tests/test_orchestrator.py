@@ -643,6 +643,7 @@ class DryRunTests(unittest.TestCase):
 
     def test_dry_run_rejects_invalid_static_parameters_without_invocation(self):
         cases = [
+            {"gate_id": [], "gate_type": "decision", "question": "q", "max_rounds": 1},
             {"gate_id": "bad/type", "gate_type": "decision", "question": "q", "max_rounds": 1},
             {"gate_id": "gate", "gate_type": "dialectical", "question": "q", "max_rounds": 1},
             {"gate_id": "gate", "gate_type": "decision", "question": "", "max_rounds": 1},

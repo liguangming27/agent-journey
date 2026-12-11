@@ -306,6 +306,13 @@ class DialecticCliTests(unittest.TestCase):
                 gate, "B", "agent-b", {"candidates": [{"id": "same", "claim": "B"}]}
             )
 
+    def test_candidate_ids_are_trimmed_before_storage(self):
+        gate = new_gate("DG", "selection", "Choose", signer=self.signer)
+        gate = submit_blind(
+            gate, "A", "agent-a", {"candidates": [{"id": " a ", "claim": "A"}]}
+        )
+        self.assertEqual("a", gate["submissions"]["A"]["candidates"][0]["id"])
+
 
     def test_challenge_accepts_evidence_list_and_multiple_targets(self):
         gate = self._revealed_library_gate()
@@ -317,13 +324,16 @@ class DialecticCliTests(unittest.TestCase):
         self.assertEqual("a, b", objection["target"])
         self.assertEqual(["E1", "E2"], objection["evidence_needed"])
 
-    def test_challenge_rejects_unknown_target(self):
+    def test_challenge_preserves_unknown_target_for_backward_compatible_replay(self):
         gate = self._revealed_library_gate()
-        with self.assertRaisesRegex(TransitionError, "unknown.*target"):
-            add_challenge(gate, {"objections": [{
-                "id": "O1", "target": "missing", "failure_condition": "fails",
-                "evidence_needed": "E1", "alternative": "b",
-            }]})
+        updated = add_challenge(gate, {"objections": [{
+            "id": "O1", "target": "future-candidate", "failure_condition": "fails",
+            "evidence_needed": "E1", "alternative": "b",
+        }]})
+        self.assertEqual(
+            "future-candidate",
+            updated["rounds"][-1]["challenge"]["objections"][0]["target"],
+        )
 
     def test_malformed_response_is_structured_error(self):
         gate = self._revealed_library_gate()

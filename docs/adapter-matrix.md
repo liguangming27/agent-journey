@@ -17,7 +17,7 @@ Tasks 4–7 implementation.
 |---|---|---|---|---|---|---|---|
 | Hermes | `hermes` | `hermes` | `hermes chat --query-file - --oneshot -Q --format stream-json --source tool --max-turns N --ignore-rules` | stream-json → `result.text` JSON, local schema | yes | no | **verified-live** |
 | Claude Code | `claude` | `claude` | `claude -p --output-format json --json-schema <schema> --no-session-persistence --permission-mode dontAsk --tools ''` | envelope `structured_output`, native schema | yes | yes | **verified-live** |
-| Codex | `codex` | `codex` | `codex exec --ephemeral --json -C <cwd> -` | JSONL single `agent_message` JSON, local schema | yes | yes | **verified-live** |
+| Codex | `codex` | `codex` | `codex exec --ephemeral --json --skip-git-repo-check -C <cwd> -` | JSONL `final_answer` message JSON, local schema | yes | yes | **verified-live** |
 | DeepSeek | `deepseek` | `dsh` | `dsh --profile headless` | single JSON object, local schema | yes | no | **experimental** (CLI absent) |
 
 ## Live smoke evidence
@@ -67,8 +67,12 @@ a fresh process. `dangerously-skip-permissions` is **never** used.
 
 ### Codex
 Uses the official `codex exec --ephemeral --json` JSONL contract. The driver
-accepts exactly one completed `agent_message`, requires `turn.completed`, and
-rejects error events, ambiguity, and partial streams. Structured-output flags are
+selects exactly one completed `agent_message` whose phase is `final_answer`,
+ignoring commentary, partial-answer, and tool events. A single phase-less message
+is accepted for compatibility with older Codex versions. The driver requires
+`turn.completed` and rejects error events, multiple final answers, and partial
+streams. `--skip-git-repo-check` allows Journey to run in non-Git workspaces; it
+does not disable Codex sandbox or approval controls. Structured-output flags are
 **not fabricated** — the prompt requests JSON and the driver validates locally.
 
 ### DeepSeek
