@@ -29,12 +29,23 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
 from agent_journey.core import TransitionError
+from agent_journey.drivers.schema import validate_instance
 from agent_journey.drivers import DriverError
 from agent_journey.orchestrator import (
     DeliberationError,
     OrchestrationState,
+    _SCHEMA_ASSESSMENT,
     run_deliberation,
 )
+
+
+class AssessmentSchemaContractTests(unittest.TestCase):
+    def test_progress_fields_required_by_state_machine_pass_driver_schema(self):
+        validate_instance({
+            "assessments": [],
+            "progress": {"new_candidates": [], "new_evidence": []},
+        }, _SCHEMA_ASSESSMENT)
+
 
 # ---------------------------------------------------------------------------
 # Shared test helpers

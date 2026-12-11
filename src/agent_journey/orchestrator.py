@@ -138,7 +138,15 @@ _SCHEMA_ASSESSMENT: dict[str, Any] = {
     "required": ["assessments", "progress"],
     "properties": {
         "assessments": {"type": "array"},
-        "progress": {"type": "object"},
+        "progress": {
+            "type": "object",
+            "required": ["new_candidates", "new_evidence"],
+            "properties": {
+                "new_candidates": {"type": "array"},
+                "new_evidence": {"type": "array"},
+            },
+            "additionalProperties": False,
+        },
     },
     "additionalProperties": True,
 }
@@ -575,7 +583,7 @@ def _build_conclusion(
         )
 
     # Collect unresolved objection targets → forced disputed regardless of signoff
-    forced_disputed: dict[str, dict[str, Any]] = {}  # candidate_id -> disputed entry
+    forced_disputed: dict[str, list[dict[str, Any]]] = {}  # candidate_id -> disputed entries
     for round_record in gate.get("rounds", []):
         challenge = round_record.get("challenge", {})
         assessment = round_record.get("assessment", {})
@@ -589,16 +597,25 @@ def _build_conclusion(
             target = obj.get("target", "")
             assessed = assessments_map.get(obj_id, {})
             if assessed.get("status") in {"partial", "unresolved"}:
-                if target not in forced_disputed:
-                    forced_disputed[target] = {
+                target_ids = [
+                    candidate_id.strip()
+                    for candidate_id in target.split(",")
+                    if candidate_id.strip() in generated_set
+                ]
+                if not target_ids:
+                    raise DeliberationError(
+                        f"unresolved objection {obj_id!r} targets no generated candidate"
+                    )
+                for target_id in target_ids:
+                    forced_disputed.setdefault(target_id, []).append({
                         "id": obj_id,
-                        "candidate": target,
+                        "candidate": target_id,
                         "reason": assessed.get("reason", "unresolved objection"),
                         "signoffs": {
-                            "A": cls_a.get(target, {"disposition": "unknown", "reason": ""}),
-                            "B": cls_b.get(target, {"disposition": "unknown", "reason": ""}),
+                            "A": cls_a[target_id],
+                            "B": cls_b[target_id],
                         },
-                    }
+                    })
 
     # Per-candidate merge
     consensus: list[str] = []
@@ -610,7 +627,7 @@ def _build_conclusion(
     for cid in generated_ids:
         if cid in forced_disputed:
             disputed_set.add(cid)
-            disputed_entries.append(forced_disputed[cid])
+            disputed_entries.extend(forced_disputed[cid])
             continue
 
         da = cls_a[cid]["disposition"]

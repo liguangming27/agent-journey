@@ -570,6 +570,74 @@ class ConclusionMergeTests(unittest.TestCase):
         self.assertEqual("a-1", entry["candidate"])
         self.assertEqual({"A": "accept_with_disputes", "B": "accept_with_disputes"}, con["signoffs"])
 
+    def test_unresolved_objection_can_target_multiple_candidates(self):
+        gate = _gate_with_candidates()
+        gate["rounds"] = [{
+            "number": 1,
+            "challenge": {"objections": [
+                {"id": "obj-multi", "target": "a-1, b-2", "failure_condition": "x",
+                 "evidence_needed": "y", "alternative": "b-0"},
+            ]},
+            "response": {"responses": [{"objection_id": "obj-multi", "disposition": "accept",
+                                        "answer": "yes", "evidence": []}]},
+            "assessment": {
+                "assessments": [{"objection_id": "obj-multi", "status": "partial",
+                                 "reason": "more evidence needed"}],
+                "progress": {"new_candidates": [], "new_evidence": []},
+            },
+        }]
+        ids = [f"a-{i}" for i in range(3)] + [f"b-{i}" for i in range(3)]
+        con = _build_conclusion(
+            gate,
+            _signoff("A", _uniform({i: "consensus" for i in ids})),
+            _signoff("B", _uniform({i: "consensus" for i in ids})),
+        )
+        disputed = {
+            entry["candidate"]: entry
+            for entry in con["disputed"]
+        }
+        self.assertEqual({"a-1", "b-2"}, set(disputed))
+        self.assertEqual("obj-multi", disputed["a-1"]["id"])
+        self.assertEqual("obj-multi", disputed["b-2"]["id"])
+
+    def test_multiple_unresolved_objections_for_same_candidate_are_preserved(self):
+        gate = _gate_with_candidates()
+        gate["rounds"] = [{
+            "number": 1,
+            "challenge": {"objections": [
+                {"id": "obj-first", "target": "a-1", "failure_condition": "x",
+                 "evidence_needed": "y", "alternative": "b-0"},
+                {"id": "obj-second", "target": "a-1", "failure_condition": "x2",
+                 "evidence_needed": "y2", "alternative": "b-1"},
+            ]},
+            "response": {"responses": [
+                {"objection_id": "obj-first", "disposition": "accept",
+                 "answer": "yes", "evidence": []},
+                {"objection_id": "obj-second", "disposition": "accept",
+                 "answer": "yes", "evidence": []},
+            ]},
+            "assessment": {
+                "assessments": [
+                    {"objection_id": "obj-first", "status": "partial",
+                     "reason": "first remains"},
+                    {"objection_id": "obj-second", "status": "unresolved",
+                     "reason": "second remains"},
+                ],
+                "progress": {"new_candidates": [], "new_evidence": []},
+            },
+        }]
+        ids = [f"a-{i}" for i in range(3)] + [f"b-{i}" for i in range(3)]
+        con = _build_conclusion(
+            gate,
+            _signoff("A", _uniform({i: "consensus" for i in ids})),
+            _signoff("B", _uniform({i: "consensus" for i in ids})),
+        )
+        entries = [
+            entry for entry in con["disputed"]
+            if entry["candidate"] == "a-1"
+        ]
+        self.assertEqual({"obj-first", "obj-second"}, {entry["id"] for entry in entries})
+
     def test_every_generated_candidate_accounted_exactly_once(self):
         ids = [f"a-{i}" for i in range(3)] + [f"b-{i}" for i in range(3)]
         a_map = {i: "consensus" for i in ids}
